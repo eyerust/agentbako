@@ -1,0 +1,8 @@
+# Read by with-display and run-broadway. Without a desktop, GTK would use another font and Ubuntu's
+# orange, so the app would not look as it does on GNOME.
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+mkdir -p "$XDG_CONFIG_HOME/gtk-4.0"
+printf '[Settings]\ngtk-font-name=Adwaita Sans 11\n' > "$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
+export ADW_DEBUG_ACCENT_COLOR=blue
+export LC_NUMERIC="${LC_NUMERIC:-C}"
+unset DISPLAY

@@ -1,0 +1,10 @@
+[Unit]
+Description=agentbako weekly image build
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=6h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

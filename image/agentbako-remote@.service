@@ -1,0 +1,24 @@
+[Unit]
+Description=Remote control for %i
+# Created by `agentbako login`. It lives in the home, so a new home starts logged out.
+ConditionPathExists=/home/agent/.config/agentbako/remote/%i
+# Rather no remote control than an agent without its rules
+Requires=agentbako-links.service
+After=agentbako-links.service
+# Never give up: the network can be missing for minutes after boot
+StartLimitIntervalSec=0
+
+[Service]
+User=agent
+Environment=LANG=C.UTF-8
+# What agents install in the home
+Environment=PATH=/home/agent/.local/bin:/home/agent/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+WorkingDirectory=/workspace
+ExecStart=/usr/local/bin/agentbako-remote %i
+Restart=always
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+"""Takes the place of bubblewrap, which Flatpak and GTK's image loader use as their sandbox.
+
+SELinux and the kernel deny a container what bubblewrap does first: mounting a new /proc and
+/dev/pts, making a tmpfs read-only and changing kernel limits. This passes on requests that the
+box allows instead. The inner sandbox gets weaker, and the box remains the boundary.
+"""
+
+import os
+import sys
+
+REAL = "/usr/bin/bwrap.real"
+# Disks, where a read-only mount is allowed. So apps cannot change their runtime.
+DISKS = (b"/home/", b"/workspace/", b"/usr", b"/var/")
+BINDS = (b"--bind", b"--bind-try", b"--ro-bind", b"--ro-bind-try")
+DEVICES = (b"--dev-bind", b"--dev-bind-try")
+DROPPED = {b"--unshare-pid": 1, b"--disable-userns": 1, b"--remount-ro": 2}
+
+
+def rewrite(args):
+    result = []
+    while args:
+        option = args[0]
+        if option == b"--":
+            return result + args
+        if option in DROPPED:
+            args = args[DROPPED[option] :]
+        elif option in (b"--dev", b"--proc"):
+            bind = b"--dev-bind" if option == b"--dev" else b"--bind"
+            result += [bind, option[1:].replace(b"-", b"/"), args[1]]
+            args = args[2:]
+        elif option == b"--args":
+            result += [option, filtered(int(args[1]))]
+            args = args[2:]
+        elif option in BINDS and args[1].startswith(b"/proc/self/ns/"):
+            args = args[3:]
+        elif option in DEVICES and args[1] == args[2] and args[1].startswith(b"/dev/"):
+            # Already there with all of /dev, and SELinux forbids to mount a device over itself.
+            args = args[3:]
+        elif option == b"--ro-bind-data":
+            result.append(b"--bind-data")
+            args = args[1:]
+        elif option in (b"--ro-bind", b"--ro-bind-try") and not args[1].startswith(DISKS):
+            result.append(option.replace(b"ro-", b""))
+            args = args[1:]
+        else:
+            result.append(option)
+            args = args[1:]
+    return result
+
+
+def filtered(source):
+    with os.fdopen(source, "rb") as file:
+        args = file.read().split(b"\0")
+    target = os.memfd_create("bwrap-args", 0)
+    with os.fdopen(target, "wb", closefd=False) as file:
+        file.write(b"\0".join(rewrite(args)))
+    os.lseek(target, 0, os.SEEK_SET)
+    return str(target).encode()
+
+
+args = [os.fsencode(arg) for arg in sys.argv[1:]]
+command = args[args.index(b"--") + 1 :] if b"--" in args else []
+if command and os.path.basename(command[0]) == b"flatpak-validate-icon":
+    # Loads the icon through another sandbox, which cannot start in the bare one it gets here.
+    os.environ.setdefault("HOME", "/tmp")
+    os.environ.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    os.execv(command[0], command)
+os.execv(REAL, [os.fsencode(REAL), *rewrite(args)])

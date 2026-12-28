@@ -1,0 +1,9 @@
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+# Codex would otherwise know skills only by name, and not when to use them
+[features]
+omit_skill_descriptions = false
+
+[projects."/workspace"]
+trust_level = "trusted"

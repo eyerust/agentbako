@@ -1,0 +1,12 @@
+#!/bin/sh
+# Codex and Antigravity find shared rules and skills only through links in the home. Anything else in
+# their place is kept under another name.
+set -e
+link() {
+    if [ "$(readlink "$2")" = "$1" ]; then return; fi
+    if [ -e "$2" ] && [ ! -L "$2" ]; then mv "$2" "$2.replaced-$(date +%s)"; fi
+    ln -sfn "$1" "$2"
+}
+link /etc/agentbako/AGENTS.md /home/agent/.codex/AGENTS.md
+link /etc/agentbako/AGENTS.md /home/agent/.gemini/AGENTS.md
+link /etc/agentbako/skills /home/agent/.gemini/config/skills

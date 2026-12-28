@@ -1,0 +1,33 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag names the program's version
+        run: test "$GITHUB_REF_NAME" = "v$(cargo pkgid | sed 's/.*[#@]//')"
+      - name: Test and build
+        env:
+          AGENTBAKO_RELEASE: 1
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo test --locked
+          cargo build --locked --release --target x86_64-unknown-linux-musl
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir files
+          cp target/x86_64-unknown-linux-musl/release/agentbako install.sh files/
+          cd files
+          sha256sum agentbako > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes agentbako install.sh SHA256SUMS

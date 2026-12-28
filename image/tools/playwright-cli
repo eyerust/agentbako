@@ -1,0 +1,4 @@
+#!/bin/sh
+export PLAYWRIGHT_BROWSERS_PATH=/opt/tools/browsers
+export PLAYWRIGHT_MCP_CONFIG="${PLAYWRIGHT_MCP_CONFIG:-/opt/tools/browser.json}"
+exec /opt/tools/node_modules/.bin/playwright-cli "$@"

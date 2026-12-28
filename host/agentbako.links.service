@@ -1,0 +1,20 @@
+[Unit]
+Description=agentbako links to web pages in boxes
+# Never gives up
+StartLimitIntervalSec=0
+
+[Service]
+# Podman keeps one process for all boxes. If it does not exist yet, it must not become part of this
+# service, or a restart would end it
+ExecStartPre=systemd-run --user --scope --quiet podman unshare true
+ExecStart=podman unshare %h/.local/bin/agentbako internal links
+Restart=always
+RestartSec=1
+# Boxes can send it whatever they like. It goes on if that kills Podman, which it asks for help
+MemoryMax=1G
+TasksMax=512
+OOMPolicy=continue
+LimitNOFILE=32768
+
+[Install]
+WantedBy=default.target

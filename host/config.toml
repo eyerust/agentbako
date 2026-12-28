@@ -1,0 +1,20 @@
+# Settings of agentbako. Remove the # in front of a setting to change it. These are the defaults.
+
+# Build an image with the newest agents every week, and look for a new agentbako
+#auto_update = true
+
+# Of the whole machine's memory. Boxes give way first
+#max_memory_used = "90%"
+
+# Below this, all boxes are stopped
+#min_disk_free = "50GB"
+
+# For each box, from its next start
+[box]
+#cpus = 4
+#processes = 4096
+
+# Open pages from boxes in your browser. This machine's full name in your private network, such as
+# Tailscale. Restart your boxes afterwards. Off without it
+[links]
+#host = "bazzite.example.ts.net"

@@ -1,0 +1,4 @@
+{
+  "browser": { "browserName": "chromium", "launchOptions": { "channel": "chromium-headless-shell", "headless": true } },
+  "outputDir": "/tmp/browser"
+}

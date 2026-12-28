@@ -1,0 +1,5 @@
+# All boxes together. The guard moves MemoryMax while they run; this is what holds before it starts.
+[Slice]
+MemoryMax=95%
+MemorySwapMax=0
+CPUWeight=20

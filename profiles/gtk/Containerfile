@@ -1,0 +1,30 @@
+FROM localhost/agentbako-base:newest
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+        adwaita-icon-theme appstream at-spi2-core blueprint-compiler clang dbus dbus-user-session \
+        desktop-file-utils elfutils flatpak flatpak-builder fonts-adwaita gettext \
+        libadwaita-1-dev libgl1-mesa-dri libgtk-4-bin libgtk-4-dev librsvg2-common lld mutter \
+        pkg-config rustup \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN install_tool() { \
+        curl -fsSL --retry 5 --retry-all-errors "$1" -o /tmp/tool.tar.gz \
+        && echo "$2  /tmp/tool.tar.gz" | sha256sum --check --quiet \
+        && tar -xzf /tmp/tool.tar.gz -C /usr/local/bin --no-same-owner --strip-components="$4" "$3" \
+        && rm /tmp/tool.tar.gz; \
+    } \
+    && install_tool https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz \
+        9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f \
+        cargo-deny-0.20.2-x86_64-unknown-linux-musl/cargo-deny 1 \
+    && install_tool https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz \
+        3fca950394a3c49457657c158b1619cec8dfd2647ae5b48746734c0ab969a522 cargo-llvm-cov 0 \
+    && install_tool https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-x86_64-unknown-linux-musl.tar.gz \
+        521c5f790ed07ee69d0a88403d9d86a8c8ab27977f12fc73f22aa4e7e14a0f71 cargo-nextest 0 \
+    && cargo-deny --version && cargo-llvm-cov llvm-cov --version && cargo-nextest --version
+
+COPY gnome-defaults without-gpu /usr/local/lib/agentbako/
+COPY run-broadway with-display /usr/local/bin/
+RUN dpkg-divert --quiet --rename --divert /usr/bin/bwrap.real /usr/bin/bwrap
+COPY bwrap /usr/bin/bwrap
+RUN chmod 755 /usr/bin/bwrap /usr/local/bin/run-broadway /usr/local/bin/with-display

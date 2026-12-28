@@ -1,0 +1,41 @@
+#!/bin/bash
+# Runs a command in a GNOME session of its own without a screen: with-display COMMAND [ARGUMENTS]
+# HEADLESS_SIZE sets the size of the screen it pretends to have. GSK_RENDERER=gl or vulkan draws with
+# the graphics card, if the box has one.
+set -euo pipefail
+(($#)) || { echo "usage: with-display COMMAND [ARGUMENTS]" >&2; exit 2; }
+
+if [[ -z "${IN_SESSION:-}" ]]; then
+    folder=$(mktemp -d /tmp/display.XXXXXX)
+    trap 'rm -rf "$folder"' EXIT
+    IN_SESSION=1 XDG_RUNTIME_DIR=$folder dbus-run-session -- "$0" "$@"
+    exit
+fi
+unset IN_SESSION
+
+export GSK_RENDERER="${GSK_RENDERER:-cairo}"
+if [[ $GSK_RENDERER == cairo ]]; then
+    . /usr/local/lib/agentbako/without-gpu
+elif [[ -e /usr/lib64/gbm/nvidia-drm_gbm.so ]]; then
+    # NVIDIA's part comes from the host, in a folder where Ubuntu does not look
+    export GBM_BACKENDS_PATH=/usr/lib64/gbm:/usr/lib/x86_64-linux-gnu/gbm
+fi
+
+mutter --headless --wayland --no-x11 --virtual-monitor "${HEADLESS_SIZE:-1920x1200}" \
+    --wayland-display wayland-headless > "$XDG_RUNTIME_DIR/mutter.log" 2>&1 &
+mutter=$!
+trap 'kill $mutter 2>/dev/null; wait $mutter 2>/dev/null || true' EXIT
+for _ in {1..200}; do
+    [[ -S $XDG_RUNTIME_DIR/wayland-headless ]] && break
+    kill -0 $mutter 2>/dev/null || break
+    sleep 0.05
+done
+if [[ ! -S $XDG_RUNTIME_DIR/wayland-headless ]]; then
+    echo "with-display: mutter did not start:" >&2
+    cat "$XDG_RUNTIME_DIR/mutter.log" >&2
+    exit 1
+fi
+
+. /usr/local/lib/agentbako/gnome-defaults
+export WAYLAND_DISPLAY=wayland-headless GDK_BACKEND=wayland
+"$@"

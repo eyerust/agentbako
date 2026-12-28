@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs one agent's remote control in the foreground, so systemd notices when it dies.
+case "$1" in
+# Needs a terminal. An explicit spawn mode avoids a question that nobody would see.
+claude) exec script -qefc "claude remote-control --name $(hostname) --permission-mode bypassPermissions --spawn same-dir" /dev/null ;;
+# Without this log it hides why a connection failed
+codex) export RUST_LOG=codex_app_server_transport=warn; exec codex remote-control --no-daemon ;;
+# It invents a name unless its settings hold one
+antigravity)
+    settings=$HOME/.gemini/config/config.json
+    [ -s "$settings" ] || echo '{}' > "$settings"
+    jq --arg name "$(hostname)" '.userSettings.cliRemoteControlHostname = $name' "$settings" > "$settings.new" \
+        && mv "$settings.new" "$settings"
+    exec agy remote-control serve
+    ;;
+esac

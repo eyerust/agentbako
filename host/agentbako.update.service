@@ -1,0 +1,6 @@
+[Unit]
+Description=agentbako weekly image build
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/agentbako internal update

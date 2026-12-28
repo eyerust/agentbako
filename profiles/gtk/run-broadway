@@ -1,0 +1,38 @@
+#!/bin/bash
+# Serves a GTK app as a web page inside the box: run-broadway COMMAND [ARGUMENTS]
+# BROADWAY_PORT sets the port, 8080 by default.
+set -euo pipefail
+(($#)) || { echo "usage: run-broadway COMMAND [ARGUMENTS]" >&2; exit 2; }
+port=${BROADWAY_PORT:-8080}
+
+if [[ -z "${IN_SESSION:-}" ]]; then
+    folder=$(mktemp -d /tmp/broadway.XXXXXX)
+    trap 'rm -rf "$folder"' EXIT
+    IN_SESSION=1 XDG_RUNTIME_DIR=$folder dbus-run-session -- "$0" "$@"
+    exit
+fi
+unset IN_SESSION
+
+# Each has a runtime folder of its own, so several can use display :0
+gtk4-broadwayd --address 127.0.0.1 --port "$port" :0 > "$XDG_RUNTIME_DIR/broadway.log" 2>&1 &
+broadway=$!
+trap 'kill $broadway 2>/dev/null; wait $broadway 2>/dev/null || true' EXIT
+is_up=
+for _ in {1..100}; do
+    kill -0 $broadway 2>/dev/null || break
+    if (: < "/dev/tcp/127.0.0.1/$port") 2>/dev/null; then is_up=1; break; fi
+    sleep 0.05
+done
+if [[ -z $is_up ]]; then
+    echo "run-broadway: nothing answers on port $port:" >&2
+    cat "$XDG_RUNTIME_DIR/broadway.log" >&2
+    exit 1
+fi
+
+. /usr/local/lib/agentbako/gnome-defaults
+. /usr/local/lib/agentbako/without-gpu
+export GDK_BACKEND=broadway BROADWAY_DISPLAY=:0
+# Another renderer leaves the page empty
+unset GSK_RENDERER WAYLAND_DISPLAY
+echo "run-broadway: open http://127.0.0.1:$port/" >&2
+"$@"

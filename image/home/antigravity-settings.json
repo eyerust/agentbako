@@ -1,0 +1,1 @@
+{ "enableTerminalSandbox": false, "toolPermission": "always-proceed", "allowNonWorkspaceAccess": true, "trustedWorkspaces": ["/workspace"] }

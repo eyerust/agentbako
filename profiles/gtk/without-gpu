@@ -1,0 +1,5 @@
+# Read by with-display and run-broadway. Draws the same picture in every box. NVIDIA's libraries come
+# from the host, and programs can crash when they find them without a screen.
+export LIBGL_ALWAYS_SOFTWARE=1 GDK_DISABLE="${GDK_DISABLE:-vulkan}"
+export VK_DRIVER_FILES=/nonexistent CUDA_VISIBLE_DEVICES=
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json

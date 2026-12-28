@@ -1,0 +1,30 @@
+[package]
+name = "agentbako"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+repository = "https://github.com/eyerust/agentbako"
+
+[dependencies]
+anstream = "1"
+anstyle = "1"
+anyhow = "1"
+bytesize = { version = "2", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+ctrlc = "3"
+dialoguer = { version = "0.12.1", default-features = false }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+indicatif = "0.18"
+jiff = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+rustix = { version = "1", features = ["fs", "net", "process", "rand", "thread"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+toml = "1"

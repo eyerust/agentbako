@@ -1,0 +1,6 @@
+; Settings that a project or ~/.npmrc may override
+prefix=${HOME}/.local
+ignore-scripts=true
+min-release-age=7
+fund=false
+update-notifier=false
