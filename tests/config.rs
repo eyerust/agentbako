@@ -27,16 +27,59 @@ fn a_file_with_a_mistake_can_be_opened_and_corrected() {
     assert_eq!(file.text(), "[box]\ncpus = 8 # for builds\n");
 }
 
+/// The editor adds a line, or nothing would be saved.
 #[test]
-fn settings_from_a_newer_version_are_named_and_not_written_into_the_file() {
-    let text = "auto_update = false\n[box]\n#cpus = 4\n[links]\n";
-    let file = SettingsFile::with(text);
-    let unmentioned = file.edit_with("echo '# mine' >>").save();
-    assert_eq!(
-        unmentioned,
-        ["max_memory_used", "min_disk_free", "processes", "host", "to", "from"]
+fn settings_from_a_newer_version_are_shown_where_they_belong() {
+    let file = SettingsFile::with(
+        "auto_update = false # mine\n\n# For builds\n[box]\n#cpus = 4\n[links]\nhost = \"a.example\"\n",
     );
-    assert_eq!(file.text(), format!("{text}# mine\n"));
+    let before = file.places().settings().unwrap();
+    file.edit_with("echo '# end' >>").save();
+
+    let expected = r#"auto_update = false # mine
+
+# Of the whole machine's memory. Boxes give way first
+#max_memory_used = "90%"
+
+# Below this, all boxes are stopped
+#min_disk_free = "50GB"
+
+# For builds
+[box]
+#processes = 4096
+#cpus = 4
+[links]
+host = "a.example"
+
+# Let one box learn from the conversations of agents in others. Copied only when you run
+# agentbako collect. Restart the box that receives them once. Off without it
+[feedback]
+#to = "agentbako"
+#from = ["my-app", "site"]
+# end
+"#;
+    assert_eq!(file.text(), expected);
+    assert_eq!(file.places().settings().unwrap(), before);
+}
+
+#[test]
+fn settings_that_were_only_shown_are_not_written_into_the_file() {
+    let file = SettingsFile::with("[box]\ncpus = 8\n");
+    let edited = edit(&file.places(), "true", |_| false).unwrap();
+    assert!(matches!(edited, Edited::Unchanged { is_new: false }));
+    assert_eq!(file.text(), "[box]\ncpus = 8\n");
+}
+
+#[test]
+fn a_shown_setting_works_once_its_sign_is_removed() {
+    let file = SettingsFile::with("[box]\ncpus = 8\n");
+    file.edit_with(
+        "sed -i 's/^#to/to/; s/^#proc/proc/; s/^#auto_update = true/auto_update = false/'",
+    )
+    .save();
+    let settings = file.places().settings().unwrap();
+    assert_eq!(settings.feedback.to, Some("agentbako".parse().unwrap()));
+    assert!(!settings.auto_update && settings.per_box.cpus.get() == 8);
 }
 
 #[test]
@@ -62,20 +105,36 @@ fn a_link_into_a_folder_of_dotfiles_stays_a_link() {
 }
 
 #[test]
-fn every_way_to_write_a_setting_counts_as_mentioning_it() {
-    let file =
-        SettingsFile::with("box = { cpus = 8, processes = 100 }\nlinks.host = \"a.example\"\n");
-    assert_eq!(
-        file.edit_with("echo >>").save(),
-        ["auto_update", "max_memory_used", "min_disk_free", "to", "from"]
-    );
+fn a_file_written_in_an_unusual_way_is_never_broken() {
+    let in_one_line = "auto_update = true\nmax_memory_used = \"90%\"\nmin_disk_free = \"9GB\"\n\
+                       box = { cpus = 8 }\nfeedback.to = \"lab\"\n";
+    let like_a_section = "note = \"\"\"\n[box]\n\"\"\"\n";
+    assert_eq!(shown(like_a_section), like_a_section);
+    let text = shown(in_one_line);
+    assert!(text.starts_with(in_one_line) && text.contains("#host") && !text.contains("[box]"));
+    assert!(SettingsFile::with(&text).places().settings().is_ok(), "{text}");
+}
+
+#[test]
+fn missing_sections_come_in_the_order_of_the_template() {
+    let text = shown("[box]\ncpus = 8\n");
+    assert!(text.find("[links]").unwrap() < text.find("[feedback]").unwrap(), "{text}");
+}
+
+/// In the editor.
+fn shown(text: &str) -> String {
+    let file = SettingsFile::with(text);
+    let copy = file.places().settings_file().with_file_name("shown");
+    let editor = format!("f() {{ cp \"$1\" {}; }}; f", copy.display());
+    let _ = edit(&file.places(), &editor, |_| false);
+    std::fs::read_to_string(copy).unwrap()
 }
 
 #[test]
 fn a_mistake_can_be_corrected_in_the_same_go() {
     let file = SettingsFile::with("");
     let tries = std::cell::Cell::new(0);
-    let editor = "f() { if [ -s \"$1\" ]; then echo 'auto_update = false' > \"$1\"; else echo nonsense > \"$1\"; fi; }; f";
+    let editor = "f() { if grep -q nonsense \"$1\"; then echo 'auto_update = false' > \"$1\"; else echo nonsense > \"$1\"; fi; }; f";
     let edited = edit(&file.places(), editor, |_| {
         tries.set(tries.get() + 1);
         true
@@ -104,7 +163,5 @@ fn only_settings_that_a_box_gets_at_its_start_need_a_restart() {
 fn an_editor_that_does_not_wait_is_not_reported_as_saved() {
     let file = SettingsFile::with("[box]\ncpus = 8\n");
     let edited = edit(&file.places(), "true", |_| false).unwrap();
-    let Edited::Unchanged { is_new: false, unmentioned } = edited else { panic!() };
-    // Those that a new version brought are named all the same.
-    assert!(unmentioned.contains(&"auto_update"));
+    assert!(matches!(edited, Edited::Unchanged { is_new: false }));
 }

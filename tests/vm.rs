@@ -1706,18 +1706,18 @@ fn changed_settings_reach_a_box_with_a_restart() {
     machine.ok("create demo");
     let limit = "systemctl --user show agentbako-demo --property=CPUQuotaPerSecUSec";
     assert!(machine.ok(limit).contains("=4s"));
-    machine.ok(r#"printf '#!/bin/sh\nprintf "$TEXT" >> "$1"\n' > ~/editor; chmod 755 ~/editor"#);
+    machine.ok(r#"printf '#!/bin/sh\nsed -i "$CHANGE" "$1"\n' > ~/editor; chmod 755 ~/editor"#);
 
-    let edit = |text: &str, answer: &str| {
+    let edit = |change: &str, answer: &str| {
         machine.ok(&format!(
-            "export TEXT='{text}' VISUAL= EDITOR=~/editor
+            "export CHANGE='{change}' VISUAL= EDITOR=~/editor
              printf '{answer}' | script -qec 'agentbako config' /dev/null"
         ))
     };
-    let printed = edit("nonsense = 1", "n\\n");
+    let printed = edit("1i nonsense = 1", "n\\n");
     assert!(printed.contains("The settings are as they were"), "{printed}");
     machine.fails("grep nonsense ~/.config/agentbako/config.toml");
-    let printed = edit("[box]\\ncpus = 2\\n", "");
+    let printed = edit("s/^#cpus = 4/cpus = 2/", "");
     assert!(printed.contains("agentbako restart demo"), "{printed}");
     machine.ok(&inside("demo", "sudo touch /opt/package"));
 

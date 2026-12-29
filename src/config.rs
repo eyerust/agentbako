@@ -156,14 +156,11 @@ pub enum Edited {
     Unchanged {
         /// There was no file before.
         is_new: bool,
-        unmentioned: Vec<&'static str>,
     },
     Saved {
         /// The last valid ones.
         before: Box<Settings>,
         after: Box<Settings>,
-        /// Settings of this version that the file mentions nowhere, not even commented out.
-        unmentioned: Vec<&'static str>,
     },
 }
 
@@ -174,7 +171,7 @@ pub fn editor() -> String {
 }
 
 /// Opens a copy in the editor and replaces the file only with one that is valid. If there is no
-/// file, the copy starts as `TEMPLATE`. A link, such as into a folder of dotfiles, stays one.
+/// file, the copy starts as `TEMPLATE`. Otherwise it also shows the settings that the file lacks. A link, such as into a folder of dotfiles, stays one.
 /// Fails if the file was changed elsewhere in the meantime.
 pub fn edit(
     places: &Places,
@@ -193,7 +190,8 @@ pub fn edit(
     fs::create_dir_all(&own_folder)?;
     let folder = tempfile::tempdir_in(&own_folder)?;
     let copy = folder.path().join("config.toml");
-    fs::write(&copy, old.as_deref().unwrap_or(TEMPLATE))?;
+    let shown = old.as_deref().map_or(TEMPLATE.to_owned(), with_missing);
+    fs::write(&copy, &shown)?;
     loop {
         run_editor(editor, &copy)?;
         let text = fs::read_to_string(&copy).context("the editor left no file")?;
@@ -213,12 +211,15 @@ pub fn edit(
                 kept.display()
             );
         }
+        let is_new = old.is_none();
+        if text == shown && !is_new {
+            return Ok(Edited::Unchanged { is_new });
+        }
         fs::create_dir_all(file.parent().context("a file needs a folder")?)?;
         podman::replace(&file, &text)?;
-        let unmentioned = unmentioned(&text);
-        return Ok(match text == old.as_deref().unwrap_or(TEMPLATE) {
-            true => Edited::Unchanged { is_new: old.is_none(), unmentioned },
-            false => Edited::Saved { before: before.into(), after: after.into(), unmentioned },
+        return Ok(match text == shown {
+            true => Edited::Unchanged { is_new },
+            false => Edited::Saved { before: before.into(), after: after.into() },
         });
     }
 }
@@ -237,32 +238,97 @@ fn run_editor(editor: &str, file: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn unmentioned(text: &str) -> Vec<&'static str> {
-    let table: toml::Table = text.parse().unwrap_or_default();
+/// One that the template explains, still commented out.
+struct Explained<'a> {
+    section: Option<&'a str>,
+    key: &'a str,
+    /// With the lines above it that explain it.
+    text: String,
+}
+
+/// The settings in the template, and what is above each section, with its name in brackets.
+fn explained(template: &str) -> (Vec<Explained<'_>>, Vec<(&str, String)>) {
+    let mut settings = Vec::new();
+    let mut sections = Vec::new();
+    let mut section = None;
+    let mut above = String::new();
+    for line in template.lines() {
+        // Explanations start with a space after the sign.
+        let setting = line.strip_prefix('#').filter(|it| !it.starts_with(' '));
+        let text = format!("{above}{line}\n");
+        if let Some(name) = section_name(line) {
+            section = Some(name);
+            sections.push((name, text));
+        } else if let Some((key, _)) = setting.and_then(|it| it.split_once(" = ")) {
+            settings.push(Explained { section, key, text });
+        } else {
+            above = if line.is_empty() { String::new() } else { text };
+            continue;
+        }
+        above.clear();
+    }
+    (settings, sections)
+}
+
+fn section_name(line: &str) -> Option<&str> {
+    let line = line.split('#').next().unwrap_or_default().trim();
+    Some(line.strip_prefix('[')?.strip_suffix(']')?.trim())
+}
+
+/// Adds the settings that the file mentions nowhere, as the template explains them. They are
+/// commented out, so nothing changes, and the owner's lines stay as they are.
+fn with_missing(text: &str) -> String {
+    let Ok(table) = text.parse::<toml::Table>() else { return text.to_owned() };
     let is_commented_out = |key: &str| {
         text.lines().any(|line| {
             let line = line.trim_start().strip_prefix('#').unwrap_or_default().trim_start();
             line.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='))
         })
     };
-    let mut section = None;
-    let mut unmentioned = Vec::new();
-    for line in TEMPLATE.lines() {
-        if let Some(name) = line.strip_prefix('[').and_then(|it| it.strip_suffix(']')) {
-            section = Some(name);
-        }
-        // The texts above the settings start with a space after the sign.
-        let setting = line.strip_prefix('#').filter(|it| !it.starts_with(' '));
-        let Some((key, _)) = setting.and_then(|it| it.split_once(" = ")) else { continue };
-        let is_set = match section {
-            None => table.contains_key(key),
-            Some(name) => table.get(name).is_some_and(|it| it.get(key).is_some()),
+    let (mut settings, sections) = explained(TEMPLATE);
+    settings.retain(|it| {
+        let is_set = match it.section {
+            None => table.contains_key(it.key),
+            Some(name) => table.get(name).is_some_and(|section| section.get(it.key).is_some()),
         };
-        if !is_set && !is_commented_out(key) {
-            unmentioned.push(key);
+        !is_set && !is_commented_out(it.key)
+    });
+    let missing_in = |section: Option<&str>| -> Vec<&str> {
+        let own = settings.iter().filter(|it| it.section == section);
+        own.map(|it| it.text.as_str()).collect()
+    };
+
+    let lines: Vec<_> = text.lines().collect();
+    // Everything after the first section would belong to that. What is written right above it stays there.
+    let first = lines.iter().position(|it| it.trim_start().starts_with('[')).unwrap_or(lines.len());
+    let above = lines[..first].iter().rev().take_while(|it| it.starts_with('#')).count();
+    let mut added = String::new();
+    for (number, line) in lines.iter().enumerate() {
+        if number == first - above {
+            missing_in(None).iter().for_each(|it| added += &format!("{it}\n"));
+        }
+        added += &format!("{line}\n");
+        section_name(line)
+            .map(|it| missing_in(Some(it)).concat())
+            .iter()
+            .for_each(|it| added += it);
+    }
+    if lines.len() == first - above {
+        missing_in(None).iter().for_each(|it| added += &format!("\n{it}"));
+    }
+    for (name, heading) in sections {
+        let missing = missing_in(Some(name));
+        if !table.contains_key(name) && !missing.is_empty() {
+            added += &format!("\n{heading}{}", missing.concat());
         }
     }
-    unmentioned
+    // Text can look like a section without being one, such as in a string of several lines.
+    let values = |text: &str| {
+        let mut table = text.parse::<toml::Table>().ok()?;
+        table.retain(|_, it| it.as_table().is_none_or(|section| !section.is_empty()));
+        Some(table)
+    };
+    if values(&added) == values(text) { added } else { text.to_owned() }
 }
 
 impl Settings {

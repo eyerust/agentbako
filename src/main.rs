@@ -646,17 +646,15 @@ impl App {
         let file = self.places.settings_file();
         match config::edit(&self.places, &config::editor(), try_again)? {
             Edited::Discarded => ui::done("The settings are as they were"),
-            Edited::Unchanged { is_new, unmentioned } => {
+            Edited::Unchanged { is_new } => {
                 ui::done(match is_new {
                     true => format!("Created {} with the defaults", file.display()),
                     false => "Nothing was changed".into(),
                 });
-                print_unmentioned(&unmentioned);
                 ui::hint("an editor with a window of its own has to wait, as in: code --wait");
             }
-            Edited::Saved { before, after, unmentioned } => {
+            Edited::Saved { before, after } => {
                 ui::done(format!("Saved {}", file.display()));
-                print_unmentioned(&unmentioned);
                 self.name_boxes_to_restart(&before, &after)?;
             }
         }
@@ -1144,12 +1142,6 @@ fn ask_about(report: &Report, question: &str) -> anyhow::Result<bool> {
     }
     ui::done("");
     ui::ask(question, false)
-}
-
-fn print_unmentioned(settings: &[&str]) {
-    if !settings.is_empty() {
-        ui::done(format!("Your file does not mention: {}", settings.join(", ")));
-    }
 }
 
 /// Agents without conversations are named too, because a new version of one may store them elsewhere.

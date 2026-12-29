@@ -45,10 +45,9 @@ impl Editing<'_> {
         assert!(matches!(edited, Edited::Discarded));
     }
 
-    /// Returns the names of settings that the file does not mention.
-    pub fn save(self) -> Vec<&'static str> {
+    pub fn save(self) {
         match edit(&self.file.places(), self.editor, |error| panic!("{error:#}")).unwrap() {
-            Edited::Saved { unmentioned, .. } => unmentioned,
+            Edited::Saved { .. } => {}
             Edited::Discarded | Edited::Unchanged { .. } => panic!("nothing was saved"),
         }
     }

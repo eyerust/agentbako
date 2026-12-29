@@ -85,7 +85,7 @@ These choices are made when a box is created and last until it is removed. Updat
 
 ### Settings
 
-`agentbako config` opens `~/.config/agentbako/config.toml` in `$VISUAL`, `$EDITOR` or nano, and creates it if needed. Only valid settings are saved. The defaults are:
+`agentbako config` opens `~/.config/agentbako/config.toml` in `$VISUAL`, `$EDITOR` or nano, and creates it if needed. In the editor, it also shows settings that your file lacks, commented out. Only valid settings are saved. The defaults are:
 
 ```toml
 auto_update = true        # the weekly image, and the look for a new agentbako
