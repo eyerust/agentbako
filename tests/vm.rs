@@ -578,6 +578,87 @@ fn a_removed_box_leaves_nothing_on_the_machine() {
     assert_same(&before, &traces(&machine));
 }
 
+/// SELinux is on, and the boxes hold what they had at their last start.
+#[test]
+#[ignore = "needs the VM"]
+fn one_box_reads_the_conversations_of_others_and_only_those() {
+    let machine = Machine::new();
+    // Podman keeps one copy of the image per range of user IDs, so lab was there before.
+    machine.ok("create app && create collect-app && create lab && agentbako stop app");
+    machine.typed("lab\\n", "agentbako remove lab --delete-workspace");
+    let before = traces(&machine);
+    machine.ok("agentbako start app && create lab");
+    let file = |name: &str| format!("/home/agent/.claude/projects/-workspace/{name}.jsonl");
+    let folder = "/run/agentbako/feedback";
+    let copy = format!("{folder}/conversations/app/claude/-workspace");
+    machine.ok(&inside("app", "mkdir -p ~/.claude/projects/-workspace; umask 077"));
+    let key = "0123456789abcdef0123456789abcdef";
+    write_in_box(&machine, "app", &file("one"), &format!("first ?key={key}"));
+    write_in_box(&machine, "app", "/home/agent/.claude/.credentials.json", "login");
+    machine.ok(&inside("app", "ln -s /etc/passwd ~/.claude/projects/-workspace/link.jsonl"));
+
+    assert!(machine.ok("agentbako collect").contains("No box learns"));
+    machine.settings("min_disk_free = \"1GB\"\n[feedback]\nto = \"lab\"\nfrom = [\"app\"]");
+    assert!(machine.ok("umask 077; agentbako collect").contains("agentbako restart lab"));
+    machine.fails(&inside("lab", &format!("ls {folder}")));
+    machine.ok("umask 077; agentbako restart lab");
+    assert!(machine.ok(&inside("lab", &format!("ls -A {copy}"))).trim() == "one.jsonl");
+    let text = machine.ok(&inside("lab", &format!("cat {copy}/one.jsonl")));
+    assert!(text.contains("first") && !text.contains(key), "{text}");
+    machine.ok(&inside("lab", "grep -q evidence /etc/agentbako/AGENTS.md"));
+
+    // The box that receives goes on running, and the one that shares is stopped.
+    write_in_box(&machine, "app", &file("two"), "second");
+    machine.ok("agentbako stop app");
+    let printed = machine.ok("umask 077; agentbako collect");
+    assert!(printed.contains("Claude Code 2") && !printed.contains("restart"), "{printed}");
+    assert!(machine.ok(&inside("lab", &format!("cat {copy}/two.jsonl"))).contains("second"));
+    machine.ok(&inside("collect-app", "true"));
+
+    machine.fails(&inside("lab", &format!("touch {folder}/x || sudo touch {folder}/x")));
+    machine.fails(&inside("lab", &format!("sudo rm {copy}/one.jsonl")));
+    machine.fails(&inside("collect-app", &format!("ls {folder}")));
+
+    machine.ok("getenforce | grep Enforcing");
+    machine.settings("min_disk_free = \"1GB\"");
+    machine.ok("agentbako collect");
+    machine.fails(&inside("lab", &format!("ls {copy}")));
+    machine.typed("lab\\n", "agentbako remove lab --delete-workspace");
+    assert_same(&before, &traces(&machine));
+}
+
+#[test]
+#[ignore = "needs the VM"]
+fn a_collect_that_was_cancelled_or_killed_leaves_the_old_copy_and_nothing_else() {
+    let machine = Machine::new();
+    machine.settings("min_disk_free = \"1GB\"\n[feedback]\nto = \"lab\"\nfrom = [\"app\"]");
+    machine.ok("create app && create lab");
+    let sessions = "~/.codex/sessions";
+    machine.ok(&inside("app", &format!("mkdir -p {sessions}; echo old > {sessions}/old.jsonl")));
+    machine.ok("agentbako collect");
+    let fill = "for i in $(seq 400); do head -c 1M /dev/zero | tr \"\\0\" a > $i.jsonl; done";
+    machine.ok(&inside("app", &format!("cd {sessions}; rm old.jsonl; {fill}")));
+
+    let folder = format!("{FILES}/lab/feedback");
+    let stopped_by = |signal: &str| {
+        machine.ok(&format!(
+            "set -m; agentbako collect > out 2>&1 &
+             until [ -e {folder}/making/app/codex ]; do sleep 0.02; done
+             kill -{signal} -- -$!; wait $!; echo code $?; cat out"
+        ))
+    };
+    let printed = stopped_by("INT");
+    assert!(printed.contains("code 130") && printed.contains("Cancelled"), "{printed}");
+    assert_eq!(machine.ok(&format!("ls {folder}")).trim(), "conversations");
+    stopped_by("KILL");
+    assert_eq!(machine.ok(&format!("ls {folder}/conversations/app/codex")).trim(), "old.jsonl");
+    machine.wait_for("test $(podman ps --all --quiet | wc -l) = 2");
+
+    machine.ok("agentbako collect");
+    assert_eq!(machine.ok(&format!("ls {folder}")).trim(), "conversations");
+    assert_eq!(machine.ok(&format!("ls {folder}/conversations/app/codex | wc -l")).trim(), "400");
+}
+
 #[test]
 #[ignore = "needs the VM"]
 fn a_build_that_was_cancelled_or_killed_leaves_nothing_on_the_machine() {

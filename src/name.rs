@@ -1,7 +1,10 @@
 use std::{fmt, str::FromStr};
 
+use serde::Deserialize;
+
 /// Safe in paths, unit names, container names and hostnames.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct BoxName(String);
 
 #[derive(Debug, thiserror::Error)]
@@ -19,6 +22,14 @@ impl FromStr for BoxName {
             && !text.ends_with('-')
             && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if valid { Ok(Self(text.to_owned())) } else { Err(InvalidName) }
+    }
+}
+
+impl TryFrom<String> for BoxName {
+    type Error = InvalidName;
+
+    fn try_from(text: String) -> Result<Self, InvalidName> {
+        text.parse()
     }
 }
 

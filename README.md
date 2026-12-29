@@ -62,6 +62,7 @@ agentbako publish my-project # pushes them to GitHub
 | `sign BOX` | Sign the commits you accepted |
 | `publish BOX` | Push signed commits to GitHub |
 | `check-instructions BOX` | Ask each agent whether it sees all rules and skills |
+| `collect` | Copy conversations to the box that learns from them |
 | `config` | Change the settings |
 | `doctor` | Check the machine and offer repairs |
 | `update` | Install the newest agentbako, then build an image with the newest agents |
@@ -97,6 +98,10 @@ processes = 4096
 
 [links]
 # host = "…"              # see Links. Off by default
+
+[feedback]
+# to = "…"                # see Feedback. Off by default
+# from = ["…"]
 ```
 
 With `auto_update`, a new image is built every week. A box uses it from its next start.
@@ -170,6 +175,25 @@ It covers all commits that no remote has yet, and gives them new IDs. It relies 
 - names that your commits or your GitHub address show anyway, and a machine that is only called after its system, such as `bazzite`
 - the name of your private network, if links are off
 - commits that are already on GitHub, in any branch
+
+## Feedback
+
+One box can learn from the work in others, for example to improve its rules and skills. There is one read-only copy, in the box you choose. Each `agentbako collect` replaces it entirely with the conversations that the boxes you named have at that moment, with known keys masked. If that fails, the old copy stays.
+
+```toml
+[feedback]
+to = "agentbako"
+from = ["my-app", "site"]
+```
+
+Restart the box in `to` once, then run `agentbako collect` and ask an agent there to look at the conversations. They hold everything from Claude Code, Codex and Antigravity: what you and the agents wrote, and what their tools did and saw.
+
+- Nothing is copied until you run `agentbako collect`. Boxes in `from` may be stopped.
+- There is no history. What an agent deleted in its box is also gone from the next copy. Claude Code deletes conversations after about 30 days.
+- To end it, empty `from` and collect once more.
+
+> [!WARNING]
+> Masking knows common formats of keys and logins, not every one. The agent that reads the copy sends parts of it to its provider. It also reads text from strangers, such as web pages, so check what it proposes.
 
 ## Devices
 

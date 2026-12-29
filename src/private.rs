@@ -3,7 +3,7 @@
 
 use std::{env, fmt, fs, ops::Range};
 
-use regex::bytes::Regex;
+use regex::bytes::{Captures, Regex};
 
 use crate::{config::Places, links::Links, sign::visible};
 
@@ -13,7 +13,7 @@ pub struct Known(Vec<Pattern>);
 
 struct Pattern {
     kind: Kind,
-    /// What counts is the first group, if there is one.
+    /// What counts is the last group, if there is one.
     regex: Regex,
     /// Short words appear in binary files by chance.
     only_in_text: bool,
@@ -65,27 +65,48 @@ pub struct Added<'a> {
     pub text: &'a [u8],
 }
 
+/// Its start is enough to find one. The rest is masked too, up to its end or as far as its lines
+/// go. Line breaks may be written as `\n`, and agents number lines when they read a file. A
+/// quotation mark ends it, so it stays in one message.
+const PRIVATE_KEY: &str = concat!(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?(?:-----(?:",
+    r"(?:-{0,4}[^\x22-])*-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----",
+    r"|(?:(?:\\+[nr]|[\r\n])+(?:[ \t]|\\+t)*(?:[0-9]+(?:→|\\+t|[\t:|]) *)?[A-Za-z0-9+/=]{16,})*",
+    r"))?"
+);
+
+/// Where a login can start. In a conversation, a line break before it is written as `\n`, `&`
+/// sometimes as `\u0026`, and a color as `[32m`.
+const START: &str = r"(?:\b|\\[nrt]|\\u[0-9a-f]{4}|\[[0-9;]*m)";
+
 const SECRETS: &[(&str, &str)] = &[
-    ("a private key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"),
-    ("a GitHub login", r"\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}"),
-    ("an Anthropic login", r"\bsk-ant-[A-Za-z0-9_-]{20,}"),
-    ("an OpenAI key", r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}"),
+    ("a GitHub login", r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}"),
+    ("an Anthropic login", r"sk-ant-[A-Za-z0-9_-]{20,}"),
+    ("an OpenAI key", r"sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}"),
+    ("a Google login", r"AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_.-]{20,}|1//0[0-9A-Za-z_-]{30,}"),
+    ("an AWS key", r"(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("a Slack login", r"xox[abeprs]-[0-9A-Za-z-]{10,}"),
+    ("a Tailscale key", r"tskey-[a-z]+-[0-9A-Za-z-]{10,}"),
+    ("a GitLab login", r"glpat-[0-9A-Za-z_-]{20,}"),
+    ("an npm login", r"npm_[A-Za-z0-9]{36}"),
+    ("a Hugging Face login", r"hf_[A-Za-z0-9]{30,}"),
+    ("a login token", r"eyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}"),
     (
-        "a Google login",
-        r"\bAIza[0-9A-Za-z_-]{35}|\bya29\.[0-9A-Za-z_-]{20,}|\b1//0[0-9A-Za-z_-]{30,}",
+        "a login in a header",
+        r"(?i:authorization)[\x22'\\]*\s*[:=](?:[\s\x22'\\]|\\[nrt])*(?i:bearer|basic|token)(?:\s|\\+t)+([A-Za-z0-9+/_.=-]{8,})",
     ),
-    ("an AWS key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    ("a Slack login", r"\bxox[abeprs]-[0-9A-Za-z-]{10,}"),
-    ("a Tailscale key", r"\btskey-[a-z]+-[0-9A-Za-z-]{10,}"),
-    ("a GitLab login", r"\bglpat-[0-9A-Za-z_-]{20,}"),
-    ("an npm login", r"\bnpm_[A-Za-z0-9]{36}"),
-    ("a Hugging Face login", r"\bhf_[A-Za-z0-9]{30,}"),
-    ("a login token", r"\beyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}"),
     (
         "a password in an address",
-        r"\b[a-z][a-z0-9+]*://[^/\s:@'\x22]+:([^$<{/\s:@'\x22][^/\s:@'\x22]{2,})@",
+        r"[a-z][a-z0-9+]*://[^/\s:@'\x22]+:([^$<{/\s:@'\x22][^/\s:@'\x22]{2,})@",
     ),
 ];
+
+const MASK: &str = "••••••";
+
+pub struct Masked {
+    pub text: Vec<u8>,
+    pub count: usize,
+}
 
 /// Names that say nothing about anybody.
 const COMMON_USERS: &[&str] = &["root", "user", "admin", "agent", "test"];
@@ -122,7 +143,10 @@ impl Known {
         };
         add(Kind::LinkKey, false, "[?&]key=([0-9a-f]{32})");
         links.iter().for_each(|it| add(Kind::LinkKey, false, it.key.as_str()));
-        SECRETS.iter().for_each(|(name, regex)| add(Kind::Secret(name), false, regex));
+        add(Kind::Secret("a private key"), false, PRIVATE_KEY);
+        SECRETS.iter().for_each(|(name, regex)| {
+            add(Kind::Secret(name), false, &format!("{START}({regex})"));
+        });
         // On Fedora Atomic, /home leads to /var/home.
         if let Some(home) = home.map(|it| it.strip_prefix("/var").unwrap_or(it)) {
             add(Kind::Home, false, &format!(r"{}\b{{end-half}}", regex::escape(home)));
@@ -146,7 +170,7 @@ impl Known {
             let mut own = Vec::new();
             let mut next = 0;
             for groups in it.regex.captures_iter(text) {
-                let at = groups.get(1).or(groups.get(0)).map_or(0..0, |it| it.range());
+                let at = last_group(&groups);
                 while covered.get(next).is_some_and(|it| it.end <= at.start) {
                     next += 1;
                 }
@@ -176,6 +200,22 @@ impl Known {
         found.into_iter().map(to_match).collect()
     }
 
+    /// For text that another box may read. Only logins and keys are masked, not names.
+    pub fn without_secrets_in(&self, text: &[u8]) -> Masked {
+        let secrets = self.0.iter().filter(|it| it.kind.is_secret());
+        let found = secrets.flat_map(|it| it.regex.captures_iter(text).map(|it| last_group(&it)));
+        let found = joined(found.collect());
+        let mut masked = Vec::with_capacity(text.len());
+        let mut next = 0;
+        for it in &found {
+            masked.extend_from_slice(&text[next..it.start]);
+            masked.extend_from_slice(MASK.as_bytes());
+            next = it.end;
+        }
+        masked.extend_from_slice(&text[next..]);
+        Masked { text: masked, count: found.len() }
+    }
+
     /// The name of a file can contain a key as well, and it is shown for every line in it.
     fn without_secrets(&self, place: &Place) -> Place {
         let masked = |file: &str| {
@@ -190,6 +230,10 @@ impl Known {
             other => other.clone(),
         }
     }
+}
+
+fn last_group(groups: &Captures) -> Range<usize> {
+    groups.iter().flatten().last().map_or(0..0, |it| it.range())
 }
 
 /// Its short name, unless that is just the name of its system, such as `fedora` or `bazzite`, the
@@ -265,7 +309,7 @@ fn mask(text: &[u8], part: Range<usize>, secrets: &[Range<usize>]) -> String {
     let mut next = part.start;
     for it in secrets.iter().filter(|it| it.start < part.end && it.end > part.start) {
         masked += &String::from_utf8_lossy(&text[next..it.start.max(next)]);
-        masked += "••••••";
+        masked += MASK;
         next = it.end.min(part.end);
     }
     masked + &String::from_utf8_lossy(&text[next..part.end])

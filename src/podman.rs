@@ -7,13 +7,13 @@ use std::{
     ops::Range,
     os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     str::FromStr,
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::SystemTime,
 };
 
@@ -27,6 +27,7 @@ use crate::{
     choices::{Choices, Git, Profile, Workflow},
     config::{PerBox, Places, Settings},
     devices::{self, Devices},
+    feedback::{self, Sharing},
     git::{self, ForBox, Identity, Owner},
     github::Repository,
     host::{Folder, Host, Made, Observed, Wanted},
@@ -50,6 +51,9 @@ static CAN_UNDO: AtomicBool = AtomicBool::new(false);
 
 /// Found before the one that the toolkit mounts, which SELinux blocks.
 const NVIDIA_SMI_IN_BOX: &str = "/usr/local/bin/nvidia-smi";
+
+/// No box can have this name. One that a power cut left is replaced by the next.
+const COLLECTING: &str = "agentbako.collect";
 
 const MOVED: &str = "the branch or the box changed in the meantime, so nothing was signed";
 
@@ -189,7 +193,21 @@ impl Podman {
             layers.push(links.layer(name, host));
         }
         layers.extend(devices::layer(&self.given_devices(name)?));
+        if self.receives_feedback(name)? {
+            layers.push(feedback::layer());
+        }
         Ok(layers)
+    }
+
+    /// Since its last start, or from the next one if the settings changed.
+    fn receives_feedback(&self, name: &BoxName) -> anyhow::Result<bool> {
+        Ok(read(&self.unit_file(name))?.is_some_and(|it| it.contains(feedback::IN_BOX)))
+    }
+
+    /// Whether the agents in this box were told about it when it last started.
+    pub fn knows_feedback(&self, name: &BoxName) -> bool {
+        let told = fs::read_to_string(self.instructions(name).join("AGENTS.md"));
+        told.is_ok_and(|it| it.contains(feedback::IN_BOX))
     }
 
     pub fn link_host(&self) -> Option<&LinkHost> {
@@ -628,13 +646,17 @@ impl Podman {
     ) -> anyhow::Result<()> {
         let limits = &self.settings.per_box;
         let links = self.links_for_unit(name)?;
+        let feedback = self.settings.feedback.to.as_ref() == Some(name);
+        if feedback {
+            feedback::create_folder(&Sharing::folder(self, name))?;
+        }
         let text = quadlet(
             name,
             &self.files(name),
             self.ids(name)?,
             limits,
             choices,
-            &Given { devices, links },
+            &Given { devices, links, feedback },
             wanted,
         );
         if wanted == Wanted::Running {
@@ -699,6 +721,7 @@ impl Podman {
 struct Given<'a> {
     devices: &'a [String],
     links: Option<Links>,
+    feedback: bool,
 }
 
 /// Podman deletes the container on every stop, which resets everything outside the two folders.
@@ -722,6 +745,10 @@ fn quadlet(
         let program = files.join("instructions/nvidia-smi");
         devices += &format!("Volume={}:{NVIDIA_SMI_IN_BOX}:ro,Z\n", program.display());
     }
+    let feedback = match given.feedback {
+        true => format!("Volume={}/feedback:{}:ro,Z\n", files.display(), feedback::IN_BOX),
+        false => String::new(),
+    };
     format!(
         "[Unit]
 Description=agentbako box {name}
@@ -748,7 +775,7 @@ Volume={files}/home:/home/agent:Z
 Volume=/tmp
 Volume={files}/notices:/run/agentbako/notices:ro,Z
 Volume={files}/instructions:/etc/agentbako:ro,Z
-SecurityLabelLevel={level}
+{feedback}SecurityLabelLevel={level}
 UIDMap=0:{start}:{size}
 GIDMap=0:{start}:{size}
 {devices}
@@ -776,6 +803,83 @@ CPUQuota={cpus}%
         cpus = u64::from(limits.cpus.get()) * 100,
         processes = limits.processes,
     )
+}
+
+impl Sharing for Podman {
+    type Archive = Printed;
+
+    /// Without kept workspaces, which have no conversations any more.
+    fn boxes(&self) -> anyhow::Result<Vec<BoxName>> {
+        let mut boxes = Vec::new();
+        for name in self.names()? {
+            if self.choices(&name)?.is_some() {
+                boxes.push(name);
+            }
+        }
+        Ok(boxes)
+    }
+
+    /// In a container of its own that has the user IDs and the SELinux level of the box, but only
+    /// its home, read-only. So it works while the box is stopped, and a link that the box planted
+    /// leads nowhere.
+    fn archive(&self, name: &BoxName) -> anyhow::Result<Printed> {
+        let choices = self.choices(name)?.context("no such box")?;
+        let ids = self.ids(name)?;
+        let range = format!("0:{}:{}", ids.start, IdRange::SIZE);
+        let mut podman = Command::new("podman");
+        podman.args(["run", "--rm", "--replace", "--name", COLLECTING]);
+        podman.args(["--network=none", "--read-only", "--pull=never"]);
+        podman.args(["--timeout=900", "--memory=512m", "--pids-limit=64"]);
+        podman.args(["--uidmap", &range, "--gidmap", &range, "--user", "agent"]);
+        podman.args(["--security-opt", &format!("label=level:{}", ids.selinux_level())]);
+        let home = self.folder(name, Folder::Home);
+        podman.args(["--volume", &format!("{}:/home/agent:ro", home.display())]);
+        podman.arg(image::newest(choices.profile));
+        podman.args(["bash", "-c", feedback::ARCHIVE, "bash", "/home/agent"]);
+        Printed::of(&mut podman)
+    }
+
+    fn folder(&self, name: &BoxName) -> PathBuf {
+        self.files(name).join("feedback")
+    }
+
+    fn space(&self) -> anyhow::Result<ByteSize> {
+        Ok(self.resources()?.spare_disk(&self.settings))
+    }
+}
+
+/// What a command prints. The end is an error if the command failed.
+pub struct Printed {
+    child: Child,
+    output: ChildStdout,
+    errors: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl Printed {
+    fn of(command: &mut Command) -> anyhow::Result<Self> {
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let output = child.stdout.take().context("it has no output")?;
+        let errors = child.stderr.take().context("it has no output")?;
+        // A box could cause errors without end.
+        let errors = thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = errors.take(64 << 10).read_to_end(&mut text);
+            text
+        });
+        Ok(Self { child, output, errors: Some(errors) })
+    }
+}
+
+impl Read for Printed {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.output.read(buffer)?;
+        if count == 0 && !buffer.is_empty() && !self.child.wait()?.success() {
+            let errors = self.errors.take().and_then(|it| it.join().ok()).unwrap_or_default();
+            return Err(std::io::Error::other(end_of(&errors)));
+        }
+        Ok(count)
+    }
 }
 
 impl Host for Podman {
@@ -880,6 +984,7 @@ impl Host for Podman {
         remove_file(&self.files(name).join("repository"))?;
         remove_file(&self.files(name).join("signed"))?;
         remove_folder(&self.instructions(name))?;
+        remove_folder(&Sharing::folder(self, name))?;
         systemctl(&["daemon-reload"])
     }
 

@@ -5,6 +5,7 @@ pub mod config;
 pub mod devices;
 pub mod disk;
 pub mod doctor;
+pub mod feedback;
 pub mod gate;
 pub mod git;
 pub mod github;

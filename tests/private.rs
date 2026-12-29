@@ -106,11 +106,30 @@ fn names_are_found_between_quotation_marks_and_dashes_of_every_kind() {
 }
 
 #[test]
+fn a_login_in_a_header_is_found_but_not_every_mention_of_one() {
+    let login = Kind::Secret("a login in a header");
+    assert_eq!(kinds("Authorization: Basic dXNlcjpwYXNz"), [login]);
+    assert_eq!(kinds(r#""authorization": "bearer ABCDEFGHIJKL""#), [login]);
+    assert_eq!(kinds(r"Authorization:\tBearer ABCDEFGHIJKL"), [login]);
+    for text in ["Basic authentication/authorization", "Authorization: Bearer $TOKEN"] {
+        assert_eq!(kinds(text), [], "{text}");
+    }
+}
+
+#[test]
 fn a_placeholder_is_no_password() {
     for text in ["https://$USER:$TOKEN@host", "https://me:<token>@host", "https://me:{token}@host"]
     {
         assert_eq!(kinds(text), [], "{text}");
     }
+}
+
+#[test]
+fn many_beginnings_of_a_key_without_an_end_are_searched_quickly() {
+    let start = ["-----BEGIN PRIVATE ", "KEY-----!"].concat();
+    let started = std::time::Instant::now();
+    assert_eq!(kinds(&start.repeat(50_000)), [Kind::Secret("a private key")]);
+    assert!(started.elapsed().as_secs() < 10);
 }
 
 #[test]

@@ -32,7 +32,10 @@ fn settings_from_a_newer_version_are_named_and_not_written_into_the_file() {
     let text = "auto_update = false\n[box]\n#cpus = 4\n[links]\n";
     let file = SettingsFile::with(text);
     let unmentioned = file.edit_with("echo '# mine' >>").save();
-    assert_eq!(unmentioned, ["max_memory_used", "min_disk_free", "processes", "host"]);
+    assert_eq!(
+        unmentioned,
+        ["max_memory_used", "min_disk_free", "processes", "host", "to", "from"]
+    );
     assert_eq!(file.text(), format!("{text}# mine\n"));
 }
 
@@ -64,7 +67,7 @@ fn every_way_to_write_a_setting_counts_as_mentioning_it() {
         SettingsFile::with("box = { cpus = 8, processes = 100 }\nlinks.host = \"a.example\"\n");
     assert_eq!(
         file.edit_with("echo >>").save(),
-        ["auto_update", "max_memory_used", "min_disk_free"]
+        ["auto_update", "max_memory_used", "min_disk_free", "to", "from"]
     );
 }
 
@@ -82,13 +85,19 @@ fn a_mistake_can_be_corrected_in_the_same_go() {
 }
 
 #[test]
-fn only_settings_of_boxes_and_links_need_a_restart() {
+fn only_settings_that_a_box_gets_at_its_start_need_a_restart() {
+    let app = "app".parse().unwrap();
     let needs_restart = |text: &str| {
         let file = SettingsFile::with(text);
-        Settings::default().needs_restart(&file.places().settings().unwrap())
+        Settings::default().needs_restart(&file.places().settings().unwrap(), &app)
     };
     assert!(needs_restart("[box]\ncpus = 8") && needs_restart("[links]\nhost = \"a.example\""));
     assert!(!needs_restart("auto_update = false\nmin_disk_free = \"5GB\""));
+    assert!(
+        needs_restart("feedback.to = \"app\"")
+            && !needs_restart("feedback.to = \"lab\"")
+            && !needs_restart("feedback.from = [\"app\"]")
+    );
 }
 
 #[test]

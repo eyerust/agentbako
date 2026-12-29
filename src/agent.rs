@@ -33,6 +33,15 @@ impl Agent {
         }
     }
 
+    /// The folders in the home of a box that hold its conversations.
+    pub fn conversations(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &[".claude/projects"],
+            Self::Codex => &[".codex/sessions", ".codex/archived_sessions"],
+            Self::Antigravity => &[".gemini/antigravity-cli/brain"],
+        }
+    }
+
     /// Succeeds only while logged in.
     pub fn login_check(self) -> &'static [&'static str] {
         match self {

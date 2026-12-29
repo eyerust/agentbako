@@ -10,7 +10,9 @@ use bytesize::ByteSize;
 use serde::Deserialize;
 
 use crate::{
+    feedback::FeedbackSettings,
     links::LinkHost,
+    name::BoxName,
     podman::{self, Undoable},
 };
 
@@ -90,6 +92,7 @@ pub struct Settings {
     #[serde(rename = "box")]
     pub per_box: PerBox,
     pub links: LinkSettings,
+    pub feedback: FeedbackSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -134,6 +137,7 @@ impl Default for Settings {
             min_disk_free: ByteSize::gb(50),
             per_box: PerBox::default(),
             links: LinkSettings::default(),
+            feedback: FeedbackSettings::default(),
         }
     }
 }
@@ -156,8 +160,8 @@ pub enum Edited {
     },
     Saved {
         /// The last valid ones.
-        before: Settings,
-        after: Settings,
+        before: Box<Settings>,
+        after: Box<Settings>,
         /// Settings of this version that the file mentions nowhere, not even commented out.
         unmentioned: Vec<&'static str>,
     },
@@ -214,7 +218,7 @@ pub fn edit(
         let unmentioned = unmentioned(&text);
         return Ok(match text == old.as_deref().unwrap_or(TEMPLATE) {
             true => Edited::Unchanged { is_new: old.is_none(), unmentioned },
-            false => Edited::Saved { before, after, unmentioned },
+            false => Edited::Saved { before: before.into(), after: after.into(), unmentioned },
         });
     }
 }
@@ -262,9 +266,12 @@ fn unmentioned(text: &str) -> Vec<&'static str> {
 }
 
 impl Settings {
-    /// The others apply at once, because the services read the file again and again.
-    pub fn needs_restart(&self, after: &Self) -> bool {
-        self.per_box != after.per_box || self.links != after.links
+    /// Whether this box has to restart. Other settings apply at once, because the services read the
+    /// file again and again.
+    pub fn needs_restart(&self, after: &Self, name: &BoxName) -> bool {
+        self.per_box != after.per_box
+            || self.links != after.links
+            || (self.feedback.to != after.feedback.to && after.feedback.to.as_ref() == Some(name))
     }
 
     fn load(path: &Path) -> anyhow::Result<Self> {
@@ -321,6 +328,8 @@ mod tests {
             TEMPLATE.lines().filter(is_text).map(|line| line.trim_start_matches('#')).collect();
         let mut settings = Settings::parse(&settings.join("\n")).unwrap();
         assert!(settings.links.host.take().is_some());
+        assert!(settings.feedback.to.take().is_some());
+        assert_eq!(std::mem::take(&mut settings.feedback.from).len(), 2);
         assert_eq!(settings, Settings::default());
     }
 

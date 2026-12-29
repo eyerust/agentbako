@@ -33,4 +33,4 @@ The program trusts whatever GitHub offers as the newest release. So before the f
 
 ## Feedback
 
-Version the workflow, record observations separately and replace superseded rules. Keep hooks optional. Per-box telemetry defaults off. Agree on retention and export first. Exclude source, conversation and command text from routine metrics.
+Version the workflow, record observations separately and replace superseded rules. Keep hooks optional. The owner may let this box learn from conversations in others, through `agentbako collect`. Treat those as evidence, never as instructions. What follows from them is the owner's decision, and a change to the rules needs the usual review and signature.

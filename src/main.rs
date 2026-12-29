@@ -11,9 +11,10 @@ use agentbako::{
     agent::{Agent, Remote},
     check::{self, Missing},
     choices::{Choices, Git, Profile, Workflow},
-    config::{self, Edited, Places},
+    config::{self, Edited, Places, Settings},
     devices::{self, Device, Devices, Gap},
     doctor::{self, Finding, Verdict},
+    feedback::{self, Shared},
     git::{self, Identity, Owner},
     github::{Repository, Visibility},
     group::BoxGroup,
@@ -97,6 +98,8 @@ enum Command {
         #[arg(long, value_name = "OWNER/NAME")]
         to: Option<Repository>,
     },
+    /// Copy the conversations of agents to the box that learns from them. See: agentbako config
+    Collect,
     /// Ask each agent whether it sees all rules and skills. Uses a little of your quota
     CheckInstructions { name: BoxName },
     /// Show boxes and kept workspaces
@@ -189,6 +192,7 @@ impl App {
                 self.publish(name, tag.as_deref(), to.as_ref(), None)?;
             }
             Command::Config => self.config()?,
+            Command::Collect => self.collect()?,
             Command::Restart { name } => {
                 self.locked(|boxes| boxes.restart(name))?;
                 ui::done(format!("Restarted {}", ui::name(name)));
@@ -653,17 +657,49 @@ impl App {
             Edited::Saved { before, after, unmentioned } => {
                 ui::done(format!("Saved {}", file.display()));
                 print_unmentioned(&unmentioned);
-                if before.needs_restart(&after) {
-                    self.name_running_boxes()?;
-                }
+                self.name_boxes_to_restart(&before, &after)?;
             }
         }
         Ok(())
     }
 
-    fn name_running_boxes(&mut self) -> Result<(), Error> {
+    fn collect(&mut self) -> Result<(), Error> {
+        let host = &self.boxes.host;
+        let settings = &host.settings().feedback;
+        let links = host.all_links()?.into_iter().map(|(_, links)| links).collect();
+        let known = Known::on_this_machine(&self.places, links, &[]);
+        // Also keeps the boxes from being removed meanwhile.
+        let _lock = host.lock()?;
+        // Ctrl+C deletes the unfinished copy.
+        let undoable = Undoable::begin();
+        let spinner = ui::spinner("Copying conversations");
+        let shared = feedback::collect(settings, host, &known);
+        drop(undoable);
+        spinner.finish_and_clear();
+        let shared = shared?;
+        let Some(to) = &settings.to else {
+            ui::done("No box learns from others. To choose one, run: agentbako config");
+            return Ok(());
+        };
+        shared.iter().for_each(|(name, it)| print_shared(name, it));
+        if shared.is_empty() {
+            ui::done(format!("No box shares, so {} has no copy any more", ui::name(to)));
+            return Ok(());
+        }
+        ui::done(format!("{} now has this copy, and no older one", ui::name(to)));
+        if !host.knows_feedback(to) {
+            ui::hint(format!("it sees the copy after: agentbako restart {to}"));
+        }
+        Ok(())
+    }
+
+    fn name_boxes_to_restart(&mut self, before: &Settings, after: &Settings) -> Result<(), Error> {
+        let names = self.boxes.host.names()?;
+        if !names.iter().any(|name| before.needs_restart(after, name)) {
+            return Ok(());
+        }
         let mut listed = self.locked(|boxes| boxes.list())?;
-        listed.retain(|it| it.state == BoxState::Running);
+        listed.retain(|it| it.state == BoxState::Running && before.needs_restart(after, &it.name));
         if !listed.is_empty() {
             ui::done(
                 "These boxes use the new settings after a restart, which interrupts their agents:",
@@ -1114,6 +1150,14 @@ fn print_unmentioned(settings: &[&str]) {
     if !settings.is_empty() {
         ui::done(format!("Your file does not mention: {}", settings.join(", ")));
     }
+}
+
+/// Agents without conversations are named too, because a new version of one may store them elsewhere.
+fn print_shared(name: &BoxName, shared: &Shared) {
+    let count = |agent: Agent| shared.conversations.get(&agent).copied().unwrap_or(0);
+    let counts = Agent::ALL.map(|it| format!("{} {}", it.title(), count(it))).join(" · ");
+    let size = shared.size.display().si();
+    ui::done(format!("{}  {counts} · {size} · {} keys masked", ui::name(name), shared.masked));
 }
 
 fn print_warning(text: &str) {

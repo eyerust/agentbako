@@ -63,6 +63,11 @@ impl Resources {
         }
     }
 
+    /// What agentbako itself may fill without stopping boxes or keeping them from starting.
+    pub fn spare_disk(self, settings: &Settings) -> ByteSize {
+        saturating_sub(self.disk_free, settings.min_disk_free + DISK_MARGIN)
+    }
+
     /// Other programs come first. Boxes share the rest below the owner's limit.
     pub fn left_for_boxes(self, boxes: ByteSize, settings: &Settings) -> ByteSize {
         let others = saturating_sub(self.memory_used(), boxes);

@@ -18,3 +18,9 @@
 # Tailscale. Restart your boxes afterwards. Off without it
 [links]
 #host = "bazzite.example.ts.net"
+
+# Let one box learn from the conversations of agents in others. Copied only when you run
+# agentbako collect. Restart the box that receives them once. Off without it
+[feedback]
+#to = "agentbako"
+#from = ["my-app", "site"]
