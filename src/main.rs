@@ -27,6 +27,7 @@ use agentbako::{
     private::Known,
     publish::{Comparison, Entering, Standing},
     release::{self, Build, Offer},
+    resources::Shortage,
     sign::{self, Commit, Exported, Report, Signed},
     ui::{self, paint},
 };
@@ -298,7 +299,8 @@ impl App {
         let identity = |it: &BoxName| Some((it.clone(), host.delivered_identity(it).ok()?));
         let links = self.links()?;
         let identities = names.iter().filter_map(identity).collect();
-        print_list(&listed, &sizes, &identities, links.as_ref());
+        let shortage = self.boxes.host.shortage()?;
+        print_list(&listed, &sizes, &identities, links.as_ref(), shortage);
         listed.iter().for_each(|it| warn_about_git(&it.name, it.choices.as_ref()));
         self.print_gaps(&listed)?;
         if let Some(Offer::Newer(version)) = release::last_seen(&self.places)
@@ -315,8 +317,8 @@ impl App {
                 resources.disk_free.display().si()
             ),
         ));
-        if let Some(shortage) = self.boxes.host.shortage()? {
-            ui::done(format!("{} {shortage}", paint(ui::BAD, "✗")));
+        if let Some(shortage) = shortage {
+            ui::done(format!("{} {shortage}", paint(ui::WARNING, "!")));
         }
         if let Err(error) = self.places.settings() {
             ui::error(format!("{error:#}").trim_end());
@@ -1003,7 +1005,7 @@ impl App {
             }
             (Command::Stop { .. }, Error::Host(_), BoxState::Down) => {
                 ui::note(format!(
-                    "{} is stopped, but would start again after a reboot",
+                    "{} is stopped, but will start again by itself. Try again to stop it for good",
                     ui::name(name)
                 ));
             }
@@ -1374,6 +1376,7 @@ fn print_list(
     sizes: &BTreeMap<BoxName, ByteSize>,
     identities: &BTreeMap<BoxName, Identity>,
     links: Option<&BTreeMap<BoxName, LinksOf>>,
+    shortage: Option<Shortage>,
 ) {
     let (kept, boxes): (Vec<_>, Vec<_>) =
         listed.iter().partition(|it| matches!(it.state, BoxState::Kept { .. }));
@@ -1381,7 +1384,7 @@ fn print_list(
         return ui::done("No boxes yet. Create one with: agentbako create NAME");
     }
     let name_width = listed.iter().map(|it| it.name.to_string().len()).max().unwrap_or(0).max(4);
-    let states: Vec<_> = boxes.iter().map(|it| describe(it)).collect();
+    let states: Vec<_> = boxes.iter().map(|it| describe(it, shortage)).collect();
     let state_width = states.iter().map(|it| visible_width(it)).max().unwrap_or(0).max(5);
     let size = |name| sizes.get(name).map_or("–".into(), |it| it.display().si().to_string());
     let gits: Vec<_> = boxes.iter().map(|it| describe_git(it, identities)).collect();
@@ -1459,8 +1462,9 @@ fn visible_width(text: &str) -> usize {
     anstream::adapter::strip_str(text).to_string().chars().count()
 }
 
-fn describe(it: &Listed) -> String {
+fn describe(it: &Listed, shortage: Option<Shortage>) -> String {
     let bad = |text: String| format!("{} {text}", paint(ui::BAD, "✗"));
+    let waiting = |what| format!("{} waiting for {what}", paint(ui::WARNING, "○"));
     match it.state {
         BoxState::Running => match &it.unreachable {
             Err(Trouble::TooManyProcesses) => bad("running, too many processes".into()),
@@ -1472,7 +1476,11 @@ fn describe(it: &Listed) -> String {
             Ok(agents) => bad(format!("running, no remote control: {}", titles(agents))),
         },
         BoxState::Stopped => format!("{} stopped", paint(ui::FAINT, "○")),
-        BoxState::Down => bad("down, should be running".into()),
+        BoxState::Down => match shortage {
+            Some(Shortage::Memory { .. }) => waiting("memory"),
+            Some(Shortage::Disk { .. }) => waiting("disk space"),
+            None => bad("down, should be running".into()),
+        },
         BoxState::StillRunning => bad("still running, should be stopped".into()),
         BoxState::CreationInterrupted => bad("creation interrupted".into()),
         BoxState::RemovalInterrupted => bad("removal interrupted".into()),

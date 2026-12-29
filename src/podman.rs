@@ -514,6 +514,23 @@ impl Podman {
         systemctl(&["stop", "--no-block", &service(name)])
     }
 
+    /// Does not wait. The caller holds the lock.
+    pub fn begin_start(&self, name: &BoxName) -> anyhow::Result<()> {
+        systemctl(&["start", "--no-block", &service(name)])
+    }
+
+    /// Also while systemd is about to try again after a failure.
+    pub fn is_starting(&self, name: &BoxName) -> anyhow::Result<bool> {
+        Ok(property(&service(name), "ActiveState")? == "activating")
+    }
+
+    /// Nothing happens to it at the moment, and systemd knows it. A box that had to be killed when
+    /// it was stopped counts as failed.
+    pub fn can_be_started(&self, name: &BoxName) -> anyhow::Result<bool> {
+        Ok(has_ended(&property(&service(name), "ActiveState")?)
+            && property(&service(name), "LoadState")? == "loaded")
+    }
+
     pub fn boxes_folder(&self) -> &Path {
         &self.boxes
     }

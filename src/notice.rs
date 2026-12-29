@@ -13,20 +13,24 @@ use bytesize::ByteSize;
 
 /// Keeps a box that runs out of memory all day from filling the disk with notices.
 const MAX_SIZE: u64 = 64 << 10;
-const TIME: &str = "%Y-%m-%d %H:%M";
+/// In UTC, like the clock in a box.
+const TIME: &str = "%Y-%m-%d %H:%MZ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The name comes from inside a box, so it may contain anything.
     Killed {
+        /// The name comes from inside a box, so it may contain anything.
         process: String,
         memory: ByteSize,
+        by_all_boxes: ByteSize,
+        left_for_boxes: ByteSize,
     },
     /// It was faster than the guard. The kernel does not say what it killed.
     KilledByKernel,
     /// Its memory was in files, which no process could free.
-    BoxRestarted,
-    DiskLow,
+    BoxKilled,
+    NoRoom,
+    DiskFull,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,22 +43,28 @@ impl Event {
     /// One line for the agent: what happened and what to do about it.
     pub fn for_agents(&self) -> String {
         match self {
-            Self::Killed { process, memory } => format!(
-                "Out of memory: killed {} ({}). Use fewer parallel jobs before retrying.",
+            Self::Killed { process, memory, by_all_boxes, left_for_boxes } => format!(
+                "Out of memory: killed {} ({}). All boxes together used {}, but only {} was left \
+                 for them. Use fewer parallel jobs before retrying.",
                 process.replace(char::is_control, "?"),
-                memory.display().si()
+                memory.display().si(),
+                by_all_boxes.display().si(),
+                left_for_boxes.display().si()
             ),
-            Self::KilledByKernel => "Out of memory: the kernel killed a process. Use fewer \
-                                     parallel jobs before retrying."
+            Self::KilledByKernel => "Out of memory: the kernel killed a process, because boxes \
+                                     grew very fast. Use fewer parallel jobs before retrying."
                 .into(),
-            Self::BoxRestarted => {
-                "Out of memory: files that are kept in memory took most of it, so \
-                                   this box was restarted. Store large files in /tmp or \
-                                   /workspace, not in /run or /dev/shm."
-                    .into()
-            }
-            Self::DiskLow => "The machine's disk was nearly full, so this box was stopped. Work \
-                              in progress was interrupted. Check it before you continue."
+            Self::BoxKilled => "Out of memory: files that are kept in memory took most of it, so \
+                                this box was killed and starts again. Store large files in /tmp or /workspace, \
+                                not in /run or /dev/shm."
+                .into(),
+            Self::NoRoom => "Other programs needed the memory, so this box was stopped. It starts \
+                             again once there is room. Nothing in the box caused this. Work in \
+                             progress was interrupted. Check it before you continue."
+                .into(),
+            Self::DiskFull => "The disk was nearly full, so this box was stopped. It starts again \
+                               once there is space. Work in progress was interrupted. Check it \
+                               before you continue."
                 .into(),
         }
     }
@@ -79,7 +89,7 @@ pub fn add(file: &Path, event: &Event) -> anyhow::Result<()> {
     if open.metadata()?.len() > MAX_SIZE {
         open.set_len(0)?;
     }
-    let now = jiff::ZonedDateTime::now().strftime(TIME);
+    let now = jiff::Timestamp::now().strftime(TIME);
     Ok(open.write_all(format!("{now} {}\n", event.for_agents()).as_bytes())?)
 }
 
@@ -105,10 +115,9 @@ mod tests {
     fn the_owner_sees_what_happened_last() {
         let file = tempfile::NamedTempFile::new().unwrap();
         assert_eq!(last(file.path()).unwrap(), None);
-        add(file.path(), &Event::DiskLow).unwrap();
-        let memory = ByteSize::gb(9);
-        add(file.path(), &Event::Killed { process: "rustc".into(), memory }).unwrap();
+        add(file.path(), &Event::NoRoom).unwrap();
+        add(file.path(), &Event::DiskFull).unwrap();
         let text = last(file.path()).unwrap().unwrap().text;
-        assert_eq!(text, "Out of memory: killed rustc (9.0 GB)");
+        assert_eq!(text, "The disk was nearly full, so this box was stopped");
     }
 }

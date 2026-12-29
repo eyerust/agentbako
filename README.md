@@ -89,7 +89,7 @@ These choices are made when a box is created and last until it is removed. Updat
 ```toml
 auto_update = true        # the weekly image, and the look for a new agentbako
 max_memory_used = "90%"   # of the whole machine. Boxes give way first
-min_disk_free = "50GB"    # below this, all boxes are stopped
+min_disk_free = "50GB"    # below this, all boxes are stopped until there is space
 
 [box]                     # from the next start of a box
 cpus = 4
@@ -184,12 +184,15 @@ If a card stops working, for example after a driver update, `start` and `restart
 
 ## Resource protection
 
-A service keeps boxes from freezing the machine:
+Your own programs come first. Boxes share the memory that those leave below `max_memory_used`. A service watches this, and the disk:
 
-- **Memory:** when it runs out, the largest process in the boxes is killed. The boxes go on.
-- **Disk space:** when the disk is nearly full, all boxes are stopped. Their files are kept.
+- **Boxes use more memory than is left for them:** the largest process in the largest box is killed. The box goes on. If most of its memory is in files, such as in `/run`, the box is restarted.
+- **`max_memory_used` is reached, and your programs leave almost nothing of it for boxes:** after 10 seconds, all boxes are stopped. "Almost no" means less than 2 GB, or less than a tenth of the memory on machines with less than 20 GB.
+- **The disk is nearly full**, with less than `min_disk_free`: all boxes are killed at once. Their files are kept.
 
-You get a notification, and `agentbako list` shows the reason. Agents find it in `/run/agentbako/notices`.
+Boxes that were stopped for one of these reasons start again by themselves, one after the other, once there is room: that much memory below `max_memory_used`, and 2 GB more than `min_disk_free`. A start by hand needs the same. Work that was interrupted does not go on by itself. If something else regularly needs much memory, such as a backup at night, a higher `max_memory_used` keeps boxes running.
+
+You get a notification, and `agentbako list` shows the reason and which boxes wait. Agents find it in `/run/agentbako/notices`.
 
 ## Development
 

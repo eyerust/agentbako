@@ -193,16 +193,23 @@ fn one_box_cannot_read_the_files_of_another() {
 fn a_full_disk_during_create_leaves_nothing_behind() {
     let machine = Machine::new();
     machine.settings("min_disk_free = \"0B\"");
+    // It fills up only when the first look at the disk is over, which is when the image is needed.
     machine.ok(&format!(
-        "truncate -s 20M small && mkfs.ext4 -q small && mkdir -p {FILES}
+        r#"truncate -s 4G small && mkfs.ext4 -q small && mkdir -p {FILES}
          sudo mount small {FILES} && sudo chown tester {FILES} && sudo rmdir {FILES}/lost+found
-         for size in 64K 4K 1K; do
-             dd if=/dev/zero bs=$size 2>/dev/null >> {FILES}/filler; sync
-         done
-         df --output=avail {FILES} | grep -x ' *0'"
+         cat > ~/.local/bin/podman <<'EOF'
+#!/bin/sh
+if [ "$1 $2" = "image exists" ] && ! [ -e {FILES}/filler ]; then
+    fallocate -l $(($(df --output=avail -B1M {FILES} | tail -1) - 10))M {FILES}/filler
+    for size in 64K 4K 1K; do dd if=/dev/zero bs=$size 2>/dev/null >> {FILES}/filler; sync; done
+fi
+exec /usr/bin/podman "$@"
+EOF
+         chmod 755 ~/.local/bin/podman"#
     ));
     let failure = machine.fails("create demo");
     assert!(failure.contains("No space left"), "{failure}");
+    machine.ok(&format!("df --output=avail {FILES} | grep -x ' *0'"));
     assert!(machine.ok("agentbako list").contains("No boxes yet"));
 }
 
@@ -308,9 +315,88 @@ fn a_program_that_eats_memory_is_killed_while_box_and_machine_go_on() {
     machine.fails(&inside("demo", "echo x >> /run/agentbako/notices"));
 }
 
+/// Such as a backup at night. It takes all but a few percent of the memory until the file is gone.
+const OTHER_PROGRAM: &str = "cat > other.py <<'EOF'
+import os, re, time
+def memory(key): return int(re.search(key + r':\\s+(\\d+)', open('/proc/meminfo').read())[1]) * 1024
+kept = []
+open('running', 'w')
+while os.path.exists('running'):
+    if memory('MemAvailable') > memory('MemTotal') * 0.08: kept.append(os.urandom(5 * 10**6))
+    else: time.sleep(0.1)
+EOF
+rm -f running; systemd-run --user --quiet --collect --unit=other --working-directory=$HOME python3 other.py
+timeout 30 sh -c 'until [ -e running ]; do sleep 0.1; done'";
+
 #[test]
 #[ignore = "needs the VM"]
-fn boxes_stop_before_the_disk_is_full_and_stay_down_until_there_is_space() {
+fn boxes_make_way_for_other_programs_and_come_back_by_themselves() {
+    let machine = Machine::new();
+    machine.ok("create demo && create other && create unwanted && agentbako stop unwanted");
+    // Stands for an image build.
+    machine.ok("systemd-run --user --quiet --scope --collect --slice=agentbako.slice \
+         --unit=agentbako.build.scope sleep 9999 > /dev/null 2>&1 &");
+    machine.wait_for("systemctl --user is-active agentbako.build.scope");
+    let is_waiting = |name| format!("agentbako list | grep '^{name} .*○ waiting for memory'");
+
+    machine.ok(OTHER_PROGRAM);
+    machine.wait_for(&format!("{} && {}", is_waiting("demo"), is_waiting("other")));
+    machine.wait_for("test -z \"$(podman ps --quiet)\"");
+    machine.fails("systemctl --user is-active agentbako.build.scope");
+    let notices = machine.ok(&format!("cat {FILES}/demo/notices"));
+    assert_eq!(notices.lines().count(), 1, "{notices}");
+    assert!(notices.contains("Other programs needed the memory"), "{notices}");
+    assert!(machine.fails("agentbako start demo").contains("a box needs"));
+
+    // What the owner says while boxes wait counts, and nothing depends on what the guard remembers.
+    machine.ok("agentbako stop other && systemctl --user restart agentbako.guard && sleep 12");
+    assert_eq!(machine.ok("podman ps --quiet"), "");
+    machine.ok("rm running");
+    machine.wait_for("agentbako list | grep '^demo .*● running'");
+    machine.ok("sleep 12");
+    assert_eq!(machine.ok("agentbako list | grep -c '○ stopped'").trim(), "2");
+    machine.ok(&inside("demo", "grep Other /run/agentbako/notices"));
+}
+
+/// The guard starts one at a time, and always in the same order it would never get past this one.
+#[test]
+#[ignore = "needs the VM"]
+fn a_box_that_always_ends_right_away_does_not_keep_others_from_starting() {
+    let machine = Machine::new();
+    machine.ok("create a && create b");
+    machine.ok(
+        "podman exec --user root agentbako-a sh -c 'mkdir -p /home/agent/.config/agentbako/remote \
+             /home/agent/.local/bin; touch /home/agent/.config/agentbako/remote/codex; \
+             printf \"#!/bin/sh\\nsudo poweroff\\n\" > /home/agent/.local/bin/codex; \
+             chmod -R 755 /home/agent/.local /home/agent/.config; chown -R agent /home/agent/.local /home/agent/.config'",
+    );
+    machine.settings("min_disk_free = \"1 TB\"");
+    machine.wait_for("test $(agentbako list | grep -c '○ waiting for disk space') = 2");
+    machine.wait_for("test -z \"$(podman ps --quiet)\"");
+    machine.settings("min_disk_free = \"2GB\"");
+    machine.wait_for("agentbako list | grep '^b .*● running'");
+    let log = "journalctl --user --unit=agentbako.guard --output=cat";
+    machine.wait_for(&format!("test $({log} | grep -c 'a: starts again') -ge 2"));
+}
+
+/// systemd counts it as failed, because Podman has to kill it after 30 seconds.
+#[test]
+#[ignore = "needs the VM"]
+fn a_box_that_does_not_stop_in_time_comes_back_too() {
+    let machine = Machine::new();
+    machine.ok("create demo");
+    machine.ok("podman exec --user root agentbako-demo sh -c 'printf \"[Service]\\nExecStart=/bin/sleep 9999\\nExecStop=/bin/sleep 9999\\nTimeoutStopSec=9999\\n\" \
+             > /run/systemd/system/stubborn.service; systemctl start stubborn'");
+    machine.ok(OTHER_PROGRAM);
+    machine.wait_for("agentbako list | grep '○ waiting for memory'");
+    machine.wait_for("test -z \"$(podman ps --quiet)\"");
+    machine.ok("rm running");
+    machine.wait_for("agentbako list | grep '● running'");
+}
+
+#[test]
+#[ignore = "needs the VM"]
+fn boxes_stop_before_the_disk_is_full_and_come_back_once_there_is_space() {
     let mut machine = Machine::new();
     machine.ok("create demo && create other");
     let free = machine.ok("df --output=avail -B1G ~ | tail -1").trim().parse::<u32>().unwrap();
@@ -318,26 +404,31 @@ fn boxes_stop_before_the_disk_is_full_and_stay_down_until_there_is_space() {
     let fill = "dd if=/dev/urandom of=big bs=1M count=20000";
     assert!(!machine.sh(&inside("demo", fill)).status.success());
 
-    machine.wait_for("test $(agentbako list | grep -c '○ stopped') = 2");
-    assert_eq!(machine.ok("podman ps --quiet"), "");
+    let both_wait = "test $(agentbako list | grep -c '○ waiting for disk space') = 2";
+    let both_run = "test $(agentbako list | grep -c '● running') = 2";
+    machine.wait_for(both_wait);
+    machine.wait_for("test -z \"$(podman ps --quiet)\"");
     machine.ok("sync");
     let left = machine.ok("df --output=avail -B1G ~ | tail -1").trim().parse::<u32>().unwrap();
     assert!(left + 2 >= free - 6, "the box went on until {left} of {free} GB were left");
     assert!(machine.fails("agentbako start demo").contains("disk space is free"));
     assert!(machine.ok("agentbako list").contains("disk was nearly full"));
+    assert_eq!(machine.ok(&format!("grep -c nearly {FILES}/demo/notices")).trim(), "1");
 
     machine.ok(&format!("podman unshare rm {FILES}/demo/workspace/big && sync"));
-    machine.wait_for("agentbako start demo");
+    machine.wait_for(both_run);
     machine.ok(&inside("demo", "grep nearly /run/agentbako/notices"));
 
     machine.settings("min_disk_free = \"1 TB\"");
-    machine.wait_for("agentbako list | grep '○ stopped'");
-    machine.settings("min_disk_free = \"2GB\"");
-    machine.ok("agentbako start demo; echo 'min_disk_free = \"1 TB\"' > ~/.config/agentbako/config.toml; sync");
+    machine.wait_for(both_wait);
+    machine.ok("sync");
     machine.cut_power();
     machine.wait_for("systemctl --user is-active agentbako.guard");
+    machine.ok("sleep 12");
     assert_eq!(machine.ok("podman ps --quiet"), "");
-    machine.wait_for("agentbako list | grep '○ stopped'");
+    machine.ok(both_wait);
+    machine.settings("min_disk_free = \"2GB\"");
+    machine.wait_for(both_run);
 }
 
 #[test]
@@ -371,7 +462,8 @@ fn an_update_builds_a_new_image_and_restarts_boxes_if_asked() {
                   ~/.local/share/containers/storage/overlay-layers/layers.json | wc -l";
     let before = machine.ok(copies);
 
-    let printed = machine.typed("y\\n", "agentbako update");
+    // It first offers to replace this build with the newest release.
+    let printed = machine.typed("n\\ny\\n", "agentbako update");
 
     assert!(printed.contains("Claude Code: ") && printed.contains("Restarted demo"), "{printed}");
     assert!(!machine.ok("agentbako list").contains("update waiting"));
@@ -554,9 +646,11 @@ fn a_hostile_box_can_neither_blind_the_guard_nor_harm_another_box() {
 
     let file = "import os, time\nfile = os.memfd_create(str())\nwhile 1: os.write(file, bytes(10**7)); time.sleep(0.03)";
     machine.sh(&evil(&format!("exec python3 -c \"{file}\"")));
-    machine.wait_for("grep restarted ~/.local/share/agentbako/boxes/evil/notices");
+    machine.wait_for("grep 'this box was killed' ~/.local/share/agentbako/boxes/evil/notices");
     assert_eq!(
-        machine.ok("grep -c restarted ~/.local/share/agentbako/boxes/evil/notices").trim(),
+        machine
+            .ok("grep -c 'this box was killed' ~/.local/share/agentbako/boxes/evil/notices")
+            .trim(),
         "1"
     );
     machine.ok(&is_unharmed);
@@ -576,7 +670,7 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)'");
 
     machine.ok(&evil("cd /sys/fs/cgroup; mkdir -p again; chmod 700 again"));
     machine.settings("min_disk_free = \"1 TB\"");
-    machine.wait_for("test $(agentbako list | grep -c '○ stopped') = 2");
+    machine.wait_for("test $(agentbako list | grep -c '○ waiting for disk space') = 2");
 }
 
 #[test]

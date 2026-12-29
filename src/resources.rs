@@ -7,6 +7,9 @@ use bytesize::ByteSize;
 
 use crate::config::{Percent, Settings};
 
+/// Boxes stop below the owner's minimum and start again only above it, or they would do both in turn.
+const DISK_MARGIN: ByteSize = ByteSize::gb(2);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resources {
     pub memory_total: ByteSize,
@@ -17,8 +20,15 @@ pub struct Resources {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shortage {
-    Memory { used_percent: u64, max: u64 },
-    Disk { free: ByteSize, min: ByteSize },
+    /// What is unused below the owner's limit.
+    Memory {
+        unused: ByteSize,
+        needed: ByteSize,
+    },
+    Disk {
+        free: ByteSize,
+        needed: ByteSize,
+    },
 }
 
 impl Resources {
@@ -38,15 +48,39 @@ impl Resources {
         })
     }
 
+    /// Whether a box may start. It needs more than running boxes do to go on, or it would be stopped
+    /// again right away.
     pub fn shortage(self, settings: &Settings) -> Option<Shortage> {
-        let max = settings.max_memory_used.get();
-        if self.disk_free < settings.min_disk_free {
-            Some(Shortage::Disk { free: self.disk_free, min: settings.min_disk_free })
-        } else if self.memory_available <= self.memory_reserve(settings.max_memory_used) {
-            Some(Shortage::Memory { used_percent: self.memory_used_percent(), max })
+        let unused =
+            saturating_sub(self.memory_limit(settings.max_memory_used), self.memory_used());
+        let disk_needed = settings.min_disk_free + DISK_MARGIN;
+        if self.disk_free < disk_needed {
+            Some(Shortage::Disk { free: self.disk_free, needed: disk_needed })
+        } else if unused < self.room_to_work() {
+            Some(Shortage::Memory { unused, needed: self.room_to_work() })
         } else {
             None
         }
+    }
+
+    /// Other programs come first. Boxes share the rest below the owner's limit.
+    pub fn left_for_boxes(self, boxes: ByteSize, settings: &Settings) -> ByteSize {
+        let others = saturating_sub(self.memory_used(), boxes);
+        saturating_sub(self.memory_limit(settings.max_memory_used), others)
+    }
+
+    /// With less than this, boxes cannot do anything useful. One whose agents only wait for work
+    /// holds about 300 MB.
+    pub fn room_to_work(self) -> ByteSize {
+        ByteSize::b(self.memory_total.as_u64() / 10).min(ByteSize::gb(2))
+    }
+
+    pub fn memory_used(self) -> ByteSize {
+        saturating_sub(self.memory_total, self.memory_available)
+    }
+
+    pub fn memory_limit(self, max_used: Percent) -> ByteSize {
+        ByteSize::b(self.memory_total.as_u64() / 100 * max_used.get())
     }
 
     pub fn memory_used_percent(self) -> u64 {
@@ -59,18 +93,29 @@ impl Resources {
     }
 }
 
+fn saturating_sub(from: ByteSize, what: ByteSize) -> ByteSize {
+    ByteSize::b(from.as_u64().saturating_sub(what.as_u64()))
+}
+
 impl fmt::Display for Shortage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Memory { used_percent, max } => write!(
+            Self::Memory { unused: ByteSize(0), needed } => write!(
                 f,
-                "the machine's memory is {used_percent}% used, boxes can start below {max}%"
+                "memory use is above your limit, a box needs {} below it to start",
+                needed.display().si()
             ),
-            Self::Disk { free, min } => write!(
+            Self::Memory { unused, needed } => write!(
                 f,
-                "{} of disk space is free, boxes can start above {}",
+                "{} of memory is unused below your limit, a box needs {} to start",
+                unused.display().si(),
+                needed.display().si()
+            ),
+            Self::Disk { free, needed } => write!(
+                f,
+                "{} of disk space is free, a box needs {} to start",
                 free.display().si(),
-                min.display().si()
+                needed.display().si()
             ),
         }
     }

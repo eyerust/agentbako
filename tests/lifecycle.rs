@@ -330,7 +330,7 @@ fn while_the_disk_is_nearly_full_no_box_is_created_or_started() {
     let mut boxes = machine();
     boxes.create(&demo(), Refuse, &Choices::default()).unwrap();
     boxes.stop(&demo()).unwrap();
-    let full = Shortage::Disk { free: ByteSize::gb(41), min: ByteSize::gb(50) };
+    let full = Shortage::Disk { free: ByteSize::gb(41), needed: ByteSize::gb(50) };
     boxes.host.run_short_of(Some(full));
 
     assert_eq!(refusal(boxes.start(&demo())), Some(Refusal::Shortage(full)));
@@ -413,7 +413,7 @@ fn a_box_that_could_not_start_again_is_not_stopped_by_a_restart() {
     let mut boxes = machine();
     boxes.create(&demo(), Refuse, &Choices::default()).unwrap();
     boxes.host.install_package("qemu");
-    let shortage = Shortage::Disk { free: ByteSize::gb(40), min: ByteSize::gb(50) };
+    let shortage = Shortage::Disk { free: ByteSize::gb(40), needed: ByteSize::gb(50) };
     boxes.host.run_short_during_the_build(shortage);
 
     assert!(boxes.restart(&demo()).is_err());
