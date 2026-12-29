@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     choices::{Choices, Profile, Workflow},
+    name::BoxName,
     podman::write_readable,
 };
 
@@ -48,8 +49,9 @@ const GTK: Layer = layer!("profile", "profiles/gtk", "check-gtk-app");
 const SOFTWARE: Layer =
     layer!("workflow", "workflows/software", "review-change", "show-change", "test-behavior");
 
-pub fn layers(choices: &Choices) -> Vec<Layer> {
-    let mut layers = vec![BOX, BASE];
+pub fn layers(name: &BoxName, choices: &Choices) -> Vec<Layer> {
+    let rules = BOX.rules.replace("{name}", &name.to_string()).into();
+    let mut layers = vec![Layer { rules, ..BOX }, BASE];
     match choices.profile {
         Profile::Base => {}
         Profile::Gtk => layers.push(GTK),

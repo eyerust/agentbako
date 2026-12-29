@@ -188,7 +188,7 @@ impl Podman {
 
     /// Everything that agents in this box are told.
     pub fn layers(&self, name: &BoxName, choices: &Choices) -> anyhow::Result<Vec<Layer>> {
-        let mut layers = instructions::layers(choices);
+        let mut layers = instructions::layers(name, choices);
         if let (Some(host), Some(links)) = (self.link_host(), self.links(name)?) {
             layers.push(links.layer(name, host));
         }

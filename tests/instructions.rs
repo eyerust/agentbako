@@ -8,7 +8,8 @@ use agentbako::{
 };
 
 fn choose(profile: Profile, workflow: Workflow) -> Vec<Layer> {
-    layers(&Choices { profile, workflow, git: Git::None, kvm: false, gpu: false })
+    let name = "demo".parse().unwrap();
+    layers(&name, &Choices { profile, workflow, git: Git::None, kvm: false, gpu: false })
 }
 
 /// What an agent answers that sees all rules and skills of these layers.
@@ -29,7 +30,7 @@ const RELEASE: &str = "---\nname: release\ndescription: Publish a new version.\n
 fn without_a_workflow_agents_still_learn_about_the_box_and_its_programs() {
     let rules = rules(&choose(Profile::Gtk, Workflow::None));
 
-    assert!(rules.contains("# The box"));
+    assert!(rules.contains("# The box") && rules.contains("agentbako enter demo"));
     assert!(rules.contains("# Programs"));
     assert!(rules.contains("# GTK development"));
     assert!(!rules.contains("# Software development"));
