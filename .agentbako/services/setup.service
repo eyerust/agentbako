@@ -1,0 +1,9 @@
+[Unit]
+Description=Install the project's packages
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=agent
+WorkingDirectory=/workspace
+ExecStart=/usr/bin/just setup

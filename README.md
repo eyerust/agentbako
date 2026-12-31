@@ -11,6 +11,7 @@ Each box holds one project and runs Claude Code, Codex and Antigravity. You work
 
 - **One project per box.** Agents reach their project and their own home, not your files or other boxes.
 - **Clean after every stop.** Only `/workspace` and `/home/agent` persist. Everything else is reset.
+- **Services that come back.** A project can bring its own setup, servers and timers, which start with the box.
 - **Reviews and previews in your browser.** Private links lead to code reviews and web prototypes inside a box.
 - **Shared rules and skills.** Every agent starts with the same instructions.
 - **Protection for the machine.** Boxes give way before memory or disk space runs out.

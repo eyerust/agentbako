@@ -77,6 +77,75 @@ fn a_running_box_returns_after_a_power_cut_and_a_stopped_one_does_not() {
     assert!(list.contains("on    ● running") && list.contains("off   ○ stopped"), "{list}");
 }
 
+/// Setup never ends in one box and fails in the other, so both also show that neither keeps a box
+/// from starting.
+#[test]
+#[ignore = "needs the VM"]
+fn services_of_a_project_come_back_after_a_power_cut() {
+    let mut machine = Machine::new();
+    machine.ok("create demo && create slow");
+    let add = |name: &str, file: &str, text: &str| {
+        let folder = "/workspace/.agentbako/services";
+        machine.ok(&format!(
+            "podman exec -i --user agent agentbako-{name} \
+                 sh -c 'mkdir -p {folder} && cat > {folder}/{file} && sync' <<'EOF'\n{text}\nEOF"
+        ));
+    };
+    let once = "[Service]\nType=oneshot\nRemainAfterExit=yes\nUser=agent\nExecStart=";
+    let server = |needs| {
+        format!(
+            "[Unit]\nRequires={needs}\nAfter={needs}\n[Service]\nUser=agent\nRestart=always
+ExecStart=/usr/bin/sleep infinity"
+        )
+    };
+    add("demo", "setup.service", &format!("{once}/bin/sh -c 'echo setup >> /workspace/log'"));
+    add("demo", "failing.service", &format!("{once}/usr/bin/false"));
+    add("demo", "broken.service", "garbage\n[Service");
+    add("demo", "server.service", &server("setup.service"));
+    add("demo", "stranded.service", &server("failing.service"));
+    add(
+        "demo",
+        "job.service",
+        "[Service]\nType=oneshot\nExecStart=/bin/sh -c 'echo job >> /workspace/log'",
+    );
+    add("demo", "job.timer", "[Timer]\nOnCalendar=2026-06-15\nPersistent=true");
+    add("slow", "display-manager.service", &format!("{once}/usr/bin/sleep infinity"));
+    add("slow", "setup.service", &format!("{once}/usr/bin/sleep infinity"));
+    let state = |name: &str, unit: &str, state: &str| {
+        format!(
+            "podman exec --user root agentbako-{name} systemctl is-active {unit} | grep -x {state}"
+        )
+    };
+
+    machine.cut_power();
+
+    machine.wait_for(&state("demo", "server", "active"));
+    machine.wait_for(&state("demo", "failing", "failed"));
+    machine.ok(&state("demo", "stranded", "inactive"));
+    machine.ok(&state("demo", "job.timer", "active"));
+    machine.ok(&inside("demo", "test \"$(cat log)\" = setup"));
+    // Not `activating`, which would end in a restart after 5 minutes
+    machine.wait_for("systemctl --user is-active agentbako-slow");
+    machine.wait_for(&state("slow", "setup", "activating"));
+    machine.ok("systemctl --user is-active agentbako-slow");
+
+    // The time for the job passes while the box is down.
+    let stamp = "/home/agent/.config/agentbako/timers/stamp-job.timer";
+    machine.ok(&format!(
+        "podman exec --user root agentbako-demo touch --no-create -d 2026-01-01 {stamp}
+         podman exec agentbako-demo test -e {stamp}"
+    ));
+    machine.ok("agentbako restart demo");
+    machine.wait_for(&inside("demo", "grep job log"));
+    machine.ok("agentbako restart demo");
+    machine.wait_for(&state("demo", "server", "active"));
+    // It has nothing left to do. Before that, it could still be about to run the job again.
+    machine.wait_for(
+        "podman exec --user root agentbako-demo systemctl show -P SubState job.timer | grep -x elapsed",
+    );
+    machine.ok(&inside("demo", "test $(grep -c job log) = 1"));
+}
+
 #[test]
 #[ignore = "needs the VM"]
 fn a_create_killed_halfway_is_undone_by_the_next_command() {

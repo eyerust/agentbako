@@ -1,0 +1,33 @@
+#!/bin/sh
+# A systemd generator, which runs at every start and daemon-reload. It offers the project's services
+# to systemd.
+services=/workspace/.agentbako/services
+wants=$3/agentbako-services.target.wants
+mkdir -p "$wants"
+# A link could lead out of the project, where no review looks.
+[ "$(readlink -f "$services")" = "$services" ] || exit 0
+
+is_offered() {
+    [ -f "$services/$1" ] && [ ! -L "$services/$1" ] || return 1
+    # An instance such as agentbako-remote@claude.service would win over the box's template.
+    case $1 in agentbako-* | *@*) return 1 ;; esac
+    # Otherwise the project could start an installed service, even one that is masked.
+    for installed in /etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system \
+        /usr/lib/systemd/system; do
+        if [ -e "$installed/$1" ]; then return 1; fi
+    done
+}
+
+for path in "$services"/*.service; do
+    service=${path##*/}
+    is_offered "$service" || continue
+    ln -s "$path" "$3/$service"
+    started=$service
+    # A job is started by its timer, not by the box.
+    timer=${service%.service}.timer
+    if is_offered "$timer"; then
+        ln -s "$services/$timer" "$3/$timer"
+        started=$timer
+    fi
+    ln -s "$services/$started" "$wants/$started"
+done

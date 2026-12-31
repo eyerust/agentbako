@@ -57,14 +57,24 @@ COPY codex.toml /etc/codex/config.toml
 COPY systemd.conf /etc/systemd/system.conf.d/agentbako.conf
 COPY tmpfiles.conf /etc/tmpfiles.d/agentbako.conf
 COPY agentbako-remote agentbako-links /usr/local/bin/
-COPY agentbako-remote@.service agentbako-links.service /etc/systemd/system/
+COPY agentbako-remote@.service agentbako-links.service agentbako-services.service \
+    agentbako-services.target /etc/systemd/system/
+COPY agentbako-services /usr/lib/systemd/system-generators/
 # agentbako mounts /etc/agentbako. Codex and Antigravity also need links in the home: agentbako-links
 RUN mkdir -p /etc/claude-code/.claude /etc/agentbako \
     && ln -s /etc/agentbako/AGENTS.md /etc/claude-code/CLAUDE.md \
     && ln -s /etc/agentbako/skills /etc/claude-code/.claude/skills \
     && ln -s /etc/agentbako/skills /etc/codex/skills \
     && ln -s /etc/agentbako/gitconfig /etc/gitconfig
+# Timers remember their last run in the home, to catch up after the box was down. Ubuntu's own updates
+# would then run right after a start and lock apt while a project installs its packages. The default
+# target would want a display manager, which a project could then start before the box is up
 RUN chmod 755 /usr/local/bin/agentbako-remote /usr/local/bin/agentbako-links \
-    && systemctl enable agentbako-links agentbako-remote@claude agentbako-remote@codex agentbako-remote@antigravity
+        /usr/lib/systemd/system-generators/agentbako-services \
+    && rm -rf /var/lib/systemd/timers \
+    && ln -s /home/agent/.config/agentbako/timers /var/lib/systemd/timers \
+    && systemctl set-default multi-user.target \
+    && systemctl mask apt-daily.timer apt-daily-upgrade.timer \
+    && systemctl enable agentbako-links agentbako-services agentbako-remote@claude agentbako-remote@codex agentbako-remote@antigravity
 
 CMD ["/sbin/init"]

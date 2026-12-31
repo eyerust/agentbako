@@ -6,7 +6,7 @@ This project is developed in one of its own boxes. The rules and skills that a b
 
 The product and its command are `agentbako`, written in Rust. `README.md` describes what it does.
 
-Run `just setup` after a box restart, `just check` for formatting, linting and fast tests, and `just test-vm` for real boxes in a Fedora VM of the host's version. The VM needs no host changes. Real logins are not tested.
+`.agentbako/services/setup.service` runs `just setup` at every start of the box. Run `just check` for formatting, linting and fast tests, and `just test-vm` for real boxes in a Fedora VM of the host's version. The VM needs no host changes. Real logins are not tested.
 
 ## Direction
 

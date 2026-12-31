@@ -1,0 +1,11 @@
+[Unit]
+Description=Start the services of the project
+# The machine restarts a box that is not up within 5 minutes. So the box first finishes its own
+# start, and a slow service of the project cannot delay it.
+
+[Service]
+Type=exec
+ExecStart=/bin/sh -c 'systemctl is-system-running --wait; exec systemctl start --no-block agentbako-services.target'
+
+[Install]
+WantedBy=multi-user.target

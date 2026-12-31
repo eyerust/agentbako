@@ -5,7 +5,8 @@ machines := '2'
 
 # Restores apt packages, which this box loses on every restart
 setup:
-    [ -x ~/.cargo/bin/cargo ] || curl --proto '=https' -fsSL --retry 5 https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy,rustfmt
+    (~/.cargo/bin/cargo clippy --version && ~/.cargo/bin/cargo fmt --version) > /dev/null 2>&1 || curl --proto '=https' -fsSL --retry 5 https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy,rustfmt
+    ~/.cargo/bin/cargo fmt --version > /dev/null
     sudo apt-get update -qq
     sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils genisoimage
 

@@ -43,7 +43,7 @@ macro_rules! layer {
     };
 }
 
-const BOX: Layer = layer!("box", "instructions");
+const BOX: Layer = layer!("box", "instructions", "manage-services");
 const BASE: Layer = layer!("profile", "profiles/base", "use-browser");
 const GTK: Layer = layer!("profile", "profiles/gtk", "check-gtk-app");
 const SOFTWARE: Layer =
